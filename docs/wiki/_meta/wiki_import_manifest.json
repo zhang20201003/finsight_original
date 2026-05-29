@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "imports": [
+    {
+      "task_id": "a65972d0-aa69-4b76-82ef-a0fc2c030240",
+      "company_id": "300017-网宿科技",
+      "report_id": "2025-annual",
+      "source_results_dir": "/home/maoyd/pdf2md_web/results/a65972d0-aa69-4b76-82ef-a0fc2c030240",
+      "imported_at": "2026-05-18T08:05:56Z",
+      "status": "needs_review",
+      "warnings": [
+        "document_full_schema_None"
+      ]
+    },
+    {
+      "task_id": "7dbc35a7-7626-4e81-810e-5dbb764434e0",
+      "company_id": "600104-上汽集团",
+      "report_id": "2025-annual",
+      "source_results_dir": "/home/maoyd/pdf2md_web/results/7dbc35a7-7626-4e81-810e-5dbb764434e0",
+      "imported_at": "2026-05-21T10:58:42Z",
+      "status": "ready",
+      "warnings": []
+    },
+    {
+      "task_id": "bb8a3caf-24ea-4eb8-ae83-ddcf36257ed2",
+      "company_id": "601238-广汽集团",
+      "report_id": "2025-annual",
+      "source_results_dir": "/home/maoyd/pdf2md_web/results/bb8a3caf-24ea-4eb8-ae83-ddcf36257ed2",
+      "imported_at": "2026-05-21T11:00:45Z",
+      "status": "ready",
+      "warnings": []
+    },
+    {
+      "task_id": "cae95ef6-293f-455a-bde6-024ae45a2bc4",
+      "company_id": "002594-比亚迪",
+      "report_id": "2025-annual",
+      "source_results_dir": "/home/maoyd/pdf2md_web/results/cae95ef6-293f-455a-bde6-024ae45a2bc4",
+      "imported_at": "2026-05-21T13:41:10Z",
+      "status": "ready",
+      "warnings": []
+    },
+    {
+      "task_id": "6a5fe283-fd43-41b1-b313-436b073cafd4",
+      "company_id": "601633-长城汽车",
+      "report_id": "2025-annual",
+      "source_results_dir": "/home/maoyd/pdf2md_web/results/6a5fe283-fd43-41b1-b313-436b073cafd4",
+      "imported_at": "2026-05-21T14:28:39Z",
+      "status": "ready",
+      "warnings": []
+    },
+    {
+      "task_id": "5f6020e9-269d-4ce4-ab03-d1f543e1280b",
+      "company_id": "000625-长安汽车",
+      "report_id": "2025-annual",
+      "source_results_dir": "/home/maoyd/pdf2md_web/results/5f6020e9-269d-4ce4-ab03-d1f543e1280b",
+      "imported_at": "2026-05-21T14:32:35Z",
+      "status": "ready",
+      "warnings": []
+    },
+    {
+      "task_id": "b0c58099-b7bc-407b-b721-120f21abeb16",
+      "company_id": "601127-赛力斯",
+      "report_id": "2025-annual",
+      "source_results_dir": "/home/maoyd/pdf2md_web/results/b0c58099-b7bc-407b-b721-120f21abeb16",
+      "imported_at": "2026-05-21T14:46:45Z",
+      "status": "ready",
+      "warnings": []
+    },
+    {
+      "task_id": "6a82eb2f-7820-4570-97ba-8f2a7d01e997",
+      "company_id": "600418-江淮汽车",
+      "report_id": "2025-annual",
+      "source_results_dir": "/home/maoyd/pdf2md_web/results/6a82eb2f-7820-4570-97ba-8f2a7d01e997",
+      "imported_at": "2026-05-21T14:48:28Z",
+      "status": "ready",
+      "warnings": []
+    },
+    {
+      "task_id": "74b6d9e6-b8bd-411d-897d-1fcee14f7286",
+      "company_id": "600733-北汽蓝谷",
+      "report_id": "2025-annual",
+      "source_results_dir": "/home/maoyd/pdf2md_web/results/74b6d9e6-b8bd-411d-897d-1fcee14f7286",
+      "imported_at": "2026-05-21T14:53:47Z",
+      "status": "ready",
+      "warnings": []
+    }
+  ],
+  "generated_at": "2026-05-21T14:53:47Z",
+  "source_results_root": "/home/maoyd/pdf2md_web/results",
+  "wikiset_root": "/home/maoyd/wiki/wikiset",
+  "import_count": 9
+}

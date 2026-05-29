@@ -1,0 +1,21 @@
+company_id,stock_code,company_short_name,industry,industry_sw_version,industry_sw_source,industry_sw1_code,industry_sw1,industry_sw2_code,industry_sw2,industry_sw3_code,industry_sw3,industry_profile,updated_at
+000063-中兴通讯,000063,中兴通讯,通信/通信设备/通信网络设备及器件,SWHY2021,SUFE Tianxiang SWHY2021 code table + manual active-company mapping,730000,通信,730200,通信设备,730204,通信网络设备及器件,general,2026-05-10T14:01:52Z
+000156-华数传媒,000156,华数传媒,传媒/电视广播Ⅱ/电视广播Ⅲ,SWHY2021,SUFE Tianxiang SWHY2021 code table + manual active-company mapping,720000,传媒,721000,电视广播Ⅱ,721001,电视广播Ⅲ,general,2026-05-10T14:01:52Z
+000333-美的集团,000333,美的集团,家用电器/白色家电/冰洗,SWHY2021,SUFE Tianxiang SWHY2021 code table + manual active-company mapping,330000,家用电器,330100,白色家电,330106,冰洗,general,2026-05-10T14:01:52Z
+002117-东港股份,002117,东港股份,轻工制造/包装印刷/印刷,SWHY2021,SUFE Tianxiang SWHY2021 code table + manual active-company mapping,360000,轻工制造,360200,包装印刷,360202,印刷,general,2026-05-10T14:01:52Z
+002252-上海莱士,002252,上海莱士,医药生物/生物制品/血液制品,SWHY2021,SUFE Tianxiang SWHY2021 code table + manual active-company mapping,370000,医药生物,370300,生物制品,370302,血液制品,general,2026-05-10T14:01:52Z
+002660-茂硕电源,002660,茂硕电源,电力设备/其他电源设备Ⅱ/其他电源设备Ⅲ,SWHY2021,SUFE Tianxiang SWHY2021 code table + manual active-company mapping,630000,电力设备,630300,其他电源设备Ⅱ,630306,其他电源设备Ⅲ,general,2026-05-10T14:01:52Z
+300620-光库科技,300620,光库科技,通信/通信设备/通信网络设备及器件,SWHY2021,SUFE Tianxiang SWHY2021 code table + manual active-company mapping,730000,通信,730200,通信设备,730204,通信网络设备及器件,general,2026-05-10T14:01:52Z
+600101-明星电力,600101,明星电力,公用事业/电力/水力发电,SWHY2021,SUFE Tianxiang SWHY2021 code table + manual active-company mapping,410000,公用事业,410100,电力,410102,水力发电,general,2026-05-10T14:01:52Z
+600176-中国巨石,600176,中国巨石,建筑材料/玻璃玻纤/玻纤制造,SWHY2021,SUFE Tianxiang SWHY2021 code table + manual active-company mapping,610000,建筑材料,610200,玻璃玻纤,610202,玻纤制造,general,2026-05-10T14:01:52Z
+600269-赣粤高速,600269,赣粤高速,交通运输/铁路公路/高速公路,SWHY2021,SUFE Tianxiang SWHY2021 code table + manual active-company mapping,420000,交通运输,420900,铁路公路,420901,高速公路,general,2026-05-10T14:01:52Z
+600399-抚顺特钢,600399,抚顺特钢,钢铁/特钢Ⅱ/特钢Ⅲ,SWHY2021,SUFE Tianxiang SWHY2021 code table + manual active-company mapping,230000,钢铁,230500,特钢Ⅱ,230501,特钢Ⅲ,general,2026-05-10T14:01:52Z
+600486-扬农化工,600486,扬农化工,基础化工/农化制品/农药,SWHY2021,SUFE Tianxiang SWHY2021 code table + manual active-company mapping,220000,基础化工,220800,农化制品,220803,农药,general,2026-05-10T14:01:52Z
+600580-卧龙电驱,600580,卧龙电驱,电力设备/电机Ⅱ/电机Ⅲ,SWHY2021,SUFE Tianxiang SWHY2021 code table + manual active-company mapping,630000,电力设备,630100,电机Ⅱ,630101,电机Ⅲ,general,2026-05-10T14:01:52Z
+600690-海尔智家,600690,海尔智家,家用电器/白色家电/冰洗,SWHY2021,SUFE Tianxiang SWHY2021 code table + manual active-company mapping,330000,家用电器,330100,白色家电,330106,冰洗,general,2026-05-10T14:01:52Z
+600702-舍得酒业,600702,舍得酒业,食品饮料/非白酒/啤酒,SWHY2021,SUFE Tianxiang SWHY2021 code table + manual active-company mapping,340000,食品饮料,340600,非白酒,340601,啤酒,general,2026-05-10T14:01:52Z
+601336-新华保险,601336,新华保险,非银金融/保险Ⅱ/保险Ⅲ,SWHY2021,SUFE Tianxiang SWHY2021 code table + manual active-company mapping,490000,非银金融,490200,保险Ⅱ,490201,保险Ⅲ,insurance,2026-05-10T14:01:52Z
+601398-工商银行,601398,工商银行,银行/国有大型银行Ⅱ/国有大型银行Ⅲ,SWHY2021,SUFE Tianxiang SWHY2021 code table + manual active-company mapping,480000,银行,480200,国有大型银行Ⅱ,480201,国有大型银行Ⅲ,bank,2026-05-10T14:01:52Z
+601528-瑞丰银行,601528,瑞丰银行,银行/农商行Ⅱ/农商行Ⅲ,SWHY2021,SUFE Tianxiang SWHY2021 code table + manual active-company mapping,480000,银行,480500,农商行Ⅱ,480501,农商行Ⅲ,bank,2026-05-10T14:01:52Z
+601727-上海电气,601727,上海电气,电力设备/其他电源设备Ⅱ/综合电力设备商,SWHY2021,SUFE Tianxiang SWHY2021 code table + manual active-company mapping,630000,电力设备,630300,其他电源设备Ⅱ,630301,综合电力设备商,general,2026-05-10T14:01:52Z
+688981-中芯国际,688981,中芯国际,电子/半导体/集成电路制造,SWHY2021,SUFE Tianxiang SWHY2021 code table + manual active-company mapping,270000,电子,270100,半导体,270106,集成电路制造,general,2026-05-10T14:01:52Z

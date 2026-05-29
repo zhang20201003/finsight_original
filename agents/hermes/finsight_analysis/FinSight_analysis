@@ -1,0 +1,95 @@
+#!/bin/bash
+# FinSight_analysis 智能体快捷启动脚本
+# Usage: FinSight_analysis [chat|list|info|check|analyze|batch]
+
+PROFILE_NAME="FinSight_analysis"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# 颜色定义
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+NC='\033[0m' # No Color
+
+show_help() {
+    echo -e "${BLUE}FinSight_analysis${NC} - 上市公司深度财务分析智能体"
+    echo ""
+    echo "Usage: FinSight_analysis [command] [options]"
+    echo ""
+    echo "Commands:"
+    echo "  chat                  启动交互式对话（默认）"
+    echo "  list                  列出所有工作集公司"
+    echo "  info <company_id>     显示公司详细信息"
+    echo "  check <company_id>    检查公司数据可用性"
+    echo "  analyze <company_id>  执行单公司深度分析"
+    echo "  batch [options]       批量分析所有公司"
+    echo "  help                  显示此帮助信息"
+    echo ""
+    echo "Examples:"
+    echo "  FinSight_analysis chat"
+    echo "  FinSight_analysis list"
+    echo "  FinSight_analysis info 000333-美的集团"
+    echo "  FinSight_analysis check 000333"
+    echo "  FinSight_analysis analyze 000333-美的集团 --year 2025"
+    echo "  FinSight_analysis batch --year 2025 --yes"
+    echo ""
+    echo "Wiki 路径: /home/maoyd/wiki"
+    echo "工作集: 20 家公司"
+    echo ""
+}
+
+# 检查 hermes 是否可用
+if ! command -v hermes &> /dev/null; then
+    echo -e "${RED}错误: hermes 命令未找到${NC}"
+    echo "请确保 Hermes Agent 已安装并添加到 PATH"
+    exit 1
+fi
+
+# 解析命令
+case "${1:-chat}" in
+    chat)
+        echo -e "${GREEN}启动 FinSight_analysis 智能体...${NC}"
+        hermes --profile "$PROFILE_NAME"
+        ;;
+    list)
+        python3 "$SCRIPT_DIR/scripts/finsight_cli.py" list
+        ;;
+    info)
+        if [ -z "$2" ]; then
+            echo -e "${RED}错误: 请提供公司ID或股票代码${NC}"
+            echo "Usage: FinSight_analysis info <company_id>"
+            exit 1
+        fi
+        python3 "$SCRIPT_DIR/scripts/finsight_cli.py" info "$2"
+        ;;
+    check)
+        if [ -z "$2" ]; then
+            echo -e "${RED}错误: 请提供公司ID或股票代码${NC}"
+            echo "Usage: FinSight_analysis check <company_id>"
+            exit 1
+        fi
+        python3 "$SCRIPT_DIR/scripts/finsight_cli.py" check "$2"
+        ;;
+    analyze)
+        if [ -z "$2" ]; then
+            echo -e "${RED}错误: 请提供公司ID或股票代码${NC}"
+            echo "Usage: FinSight_analysis analyze <company_id> [options]"
+            exit 1
+        fi
+        shift
+        python3 "$SCRIPT_DIR/scripts/finsight_cli.py" analyze "$@"
+        ;;
+    batch)
+        shift
+        python3 "$SCRIPT_DIR/scripts/finsight_cli.py" batch "$@"
+        ;;
+    help|--help|-h)
+        show_help
+        ;;
+    *)
+        echo -e "${RED}未知命令: $1${NC}"
+        show_help
+        exit 1
+        ;;
+esac

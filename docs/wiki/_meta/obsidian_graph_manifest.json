@@ -1,0 +1,455 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-05-26T13:38:51+00:00",
+  "scope": "company",
+  "selected_company": "600418-江淮汽车",
+  "company_count": 29,
+  "failure_count": 0,
+  "node_count": 4586,
+  "node_counts": {
+    "claim": 253,
+    "company": 29,
+    "fact": 1328,
+    "note_link": 627,
+    "report": 29,
+    "segment": 2320
+  },
+  "description": "Obsidian-friendly Markdown graph layer generated from semantic JSON. It is a visualization derivative, not the source of truth.",
+  "results": [
+    {
+      "company_id": "000063-中兴通讯",
+      "status": "ok",
+      "node_count": 175,
+      "node_counts": {
+        "claim": 8,
+        "company": 1,
+        "fact": 60,
+        "note_link": 25,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/000063-中兴通讯/graph/graph_index.json",
+      "obsidian_index": "companies/000063-中兴通讯/obsidian/index.md"
+    },
+    {
+      "company_id": "000156-华数传媒",
+      "status": "ok",
+      "node_count": 158,
+      "node_counts": {
+        "claim": 9,
+        "company": 1,
+        "fact": 46,
+        "note_link": 21,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/000156-华数传媒/graph/graph_index.json",
+      "obsidian_index": "companies/000156-华数传媒/obsidian/index.md"
+    },
+    {
+      "company_id": "000333-美的集团",
+      "status": "ok",
+      "node_count": 160,
+      "node_counts": {
+        "claim": 9,
+        "company": 1,
+        "fact": 45,
+        "note_link": 24,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/000333-美的集团/graph/graph_index.json",
+      "obsidian_index": "companies/000333-美的集团/obsidian/index.md"
+    },
+    {
+      "company_id": "002117-东港股份",
+      "status": "ok",
+      "node_count": 157,
+      "node_counts": {
+        "claim": 9,
+        "company": 1,
+        "fact": 46,
+        "note_link": 20,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/002117-东港股份/graph/graph_index.json",
+      "obsidian_index": "companies/002117-东港股份/obsidian/index.md"
+    },
+    {
+      "company_id": "002252-上海莱士",
+      "status": "ok",
+      "node_count": 156,
+      "node_counts": {
+        "claim": 9,
+        "company": 1,
+        "fact": 44,
+        "note_link": 21,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/002252-上海莱士/graph/graph_index.json",
+      "obsidian_index": "companies/002252-上海莱士/obsidian/index.md"
+    },
+    {
+      "company_id": "002660-茂硕电源",
+      "status": "ok",
+      "node_count": 161,
+      "node_counts": {
+        "claim": 9,
+        "company": 1,
+        "fact": 46,
+        "note_link": 24,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/002660-茂硕电源/graph/graph_index.json",
+      "obsidian_index": "companies/002660-茂硕电源/obsidian/index.md"
+    },
+    {
+      "company_id": "300017-网宿科技",
+      "status": "ok",
+      "node_count": 122,
+      "node_counts": {
+        "claim": 9,
+        "company": 1,
+        "fact": 31,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/300017-网宿科技/graph/graph_index.json",
+      "obsidian_index": "companies/300017-网宿科技/obsidian/index.md"
+    },
+    {
+      "company_id": "300620-光库科技",
+      "status": "ok",
+      "node_count": 161,
+      "node_counts": {
+        "claim": 9,
+        "company": 1,
+        "fact": 46,
+        "note_link": 24,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/300620-光库科技/graph/graph_index.json",
+      "obsidian_index": "companies/300620-光库科技/obsidian/index.md"
+    },
+    {
+      "company_id": "600101-明星电力",
+      "status": "ok",
+      "node_count": 161,
+      "node_counts": {
+        "claim": 9,
+        "company": 1,
+        "fact": 46,
+        "note_link": 24,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/600101-明星电力/graph/graph_index.json",
+      "obsidian_index": "companies/600101-明星电力/obsidian/index.md"
+    },
+    {
+      "company_id": "600176-中国巨石",
+      "status": "ok",
+      "node_count": 159,
+      "node_counts": {
+        "claim": 9,
+        "company": 1,
+        "fact": 46,
+        "note_link": 22,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/600176-中国巨石/graph/graph_index.json",
+      "obsidian_index": "companies/600176-中国巨石/obsidian/index.md"
+    },
+    {
+      "company_id": "600269-赣粤高速",
+      "status": "ok",
+      "node_count": 161,
+      "node_counts": {
+        "claim": 9,
+        "company": 1,
+        "fact": 46,
+        "note_link": 24,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/600269-赣粤高速/graph/graph_index.json",
+      "obsidian_index": "companies/600269-赣粤高速/obsidian/index.md"
+    },
+    {
+      "company_id": "600399-抚顺特钢",
+      "status": "ok",
+      "node_count": 161,
+      "node_counts": {
+        "claim": 9,
+        "company": 1,
+        "fact": 46,
+        "note_link": 24,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/600399-抚顺特钢/graph/graph_index.json",
+      "obsidian_index": "companies/600399-抚顺特钢/obsidian/index.md"
+    },
+    {
+      "company_id": "600486-扬农化工",
+      "status": "ok",
+      "node_count": 161,
+      "node_counts": {
+        "claim": 9,
+        "company": 1,
+        "fact": 46,
+        "note_link": 24,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/600486-扬农化工/graph/graph_index.json",
+      "obsidian_index": "companies/600486-扬农化工/obsidian/index.md"
+    },
+    {
+      "company_id": "600580-卧龙电驱",
+      "status": "ok",
+      "node_count": 161,
+      "node_counts": {
+        "claim": 9,
+        "company": 1,
+        "fact": 46,
+        "note_link": 24,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/600580-卧龙电驱/graph/graph_index.json",
+      "obsidian_index": "companies/600580-卧龙电驱/obsidian/index.md"
+    },
+    {
+      "company_id": "600690-海尔智家",
+      "status": "ok",
+      "node_count": 170,
+      "node_counts": {
+        "claim": 9,
+        "company": 1,
+        "fact": 55,
+        "note_link": 24,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/600690-海尔智家/graph/graph_index.json",
+      "obsidian_index": "companies/600690-海尔智家/obsidian/index.md"
+    },
+    {
+      "company_id": "600702-舍得酒业",
+      "status": "ok",
+      "node_count": 161,
+      "node_counts": {
+        "claim": 9,
+        "company": 1,
+        "fact": 46,
+        "note_link": 24,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/600702-舍得酒业/graph/graph_index.json",
+      "obsidian_index": "companies/600702-舍得酒业/obsidian/index.md"
+    },
+    {
+      "company_id": "601336-新华保险",
+      "status": "ok",
+      "node_count": 138,
+      "node_counts": {
+        "claim": 4,
+        "company": 1,
+        "fact": 38,
+        "note_link": 14,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/601336-新华保险/graph/graph_index.json",
+      "obsidian_index": "companies/601336-新华保险/obsidian/index.md"
+    },
+    {
+      "company_id": "601398-工商银行",
+      "status": "ok",
+      "node_count": 141,
+      "node_counts": {
+        "claim": 8,
+        "company": 1,
+        "fact": 37,
+        "note_link": 14,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/601398-工商银行/graph/graph_index.json",
+      "obsidian_index": "companies/601398-工商银行/obsidian/index.md"
+    },
+    {
+      "company_id": "601528-瑞丰银行",
+      "status": "ok",
+      "node_count": 143,
+      "node_counts": {
+        "claim": 9,
+        "company": 1,
+        "fact": 36,
+        "note_link": 16,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/601528-瑞丰银行/graph/graph_index.json",
+      "obsidian_index": "companies/601528-瑞丰银行/obsidian/index.md"
+    },
+    {
+      "company_id": "601727-上海电气",
+      "status": "ok",
+      "node_count": 173,
+      "node_counts": {
+        "claim": 9,
+        "company": 1,
+        "fact": 55,
+        "note_link": 27,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/601727-上海电气/graph/graph_index.json",
+      "obsidian_index": "companies/601727-上海电气/obsidian/index.md"
+    },
+    {
+      "company_id": "688981-中芯国际",
+      "status": "ok",
+      "node_count": 161,
+      "node_counts": {
+        "claim": 9,
+        "company": 1,
+        "fact": 46,
+        "note_link": 24,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/688981-中芯国际/graph/graph_index.json",
+      "obsidian_index": "companies/688981-中芯国际/obsidian/index.md"
+    },
+    {
+      "company_id": "600733-北汽蓝谷",
+      "status": "ok",
+      "node_count": 158,
+      "node_counts": {
+        "claim": 9,
+        "company": 1,
+        "fact": 43,
+        "note_link": 24,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/600733-北汽蓝谷/graph/graph_index.json",
+      "obsidian_index": "companies/600733-北汽蓝谷/obsidian/index.md"
+    },
+    {
+      "company_id": "601633-长城汽车",
+      "status": "ok",
+      "node_count": 171,
+      "node_counts": {
+        "claim": 9,
+        "company": 1,
+        "fact": 60,
+        "note_link": 20,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/601633-长城汽车/graph/graph_index.json",
+      "obsidian_index": "companies/601633-长城汽车/obsidian/index.md"
+    },
+    {
+      "company_id": "600104-上汽集团",
+      "status": "ok",
+      "node_count": 160,
+      "node_counts": {
+        "claim": 8,
+        "company": 1,
+        "fact": 43,
+        "note_link": 27,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/600104-上汽集团/graph/graph_index.json",
+      "obsidian_index": "companies/600104-上汽集团/obsidian/index.md"
+    },
+    {
+      "company_id": "601238-广汽集团",
+      "status": "ok",
+      "node_count": 163,
+      "node_counts": {
+        "claim": 9,
+        "company": 1,
+        "fact": 46,
+        "note_link": 26,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/601238-广汽集团/graph/graph_index.json",
+      "obsidian_index": "companies/601238-广汽集团/obsidian/index.md"
+    },
+    {
+      "company_id": "002594-比亚迪",
+      "status": "ok",
+      "node_count": 160,
+      "node_counts": {
+        "claim": 9,
+        "company": 1,
+        "fact": 45,
+        "note_link": 24,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/002594-比亚迪/graph/graph_index.json",
+      "obsidian_index": "companies/002594-比亚迪/obsidian/index.md"
+    },
+    {
+      "company_id": "000625-长安汽车",
+      "status": "ok",
+      "node_count": 151,
+      "node_counts": {
+        "claim": 9,
+        "company": 1,
+        "fact": 46,
+        "note_link": 14,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/000625-长安汽车/graph/graph_index.json",
+      "obsidian_index": "companies/000625-长安汽车/obsidian/index.md"
+    },
+    {
+      "company_id": "601127-赛力斯",
+      "status": "ok",
+      "node_count": 161,
+      "node_counts": {
+        "claim": 9,
+        "company": 1,
+        "fact": 46,
+        "note_link": 24,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/601127-赛力斯/graph/graph_index.json",
+      "obsidian_index": "companies/601127-赛力斯/obsidian/index.md"
+    },
+    {
+      "company_id": "600418-江淮汽车",
+      "status": "ok",
+      "node_count": 161,
+      "node_counts": {
+        "claim": 9,
+        "company": 1,
+        "fact": 46,
+        "note_link": 24,
+        "report": 1,
+        "segment": 80
+      },
+      "graph_index": "companies/600418-江淮汽车/graph/graph_index.json",
+      "obsidian_index": "companies/600418-江淮汽车/obsidian/index.md"
+    }
+  ],
+  "failures": []
+}

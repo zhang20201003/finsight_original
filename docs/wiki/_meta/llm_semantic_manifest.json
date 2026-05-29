@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "enrichment_version": "llm_semantic_enrichment_v1",
+  "prompt_version": "financial_report_llm_semantic_v1",
+  "prompt_versions": [
+    "financial_report_llm_semantic_v1"
+  ],
+  "generated_at": "2026-05-26T13:38:51Z",
+  "provider": {
+    "enabled": true,
+    "providerName": "本地 vLLM / Qwen3.6",
+    "baseUrl": "http://127.0.0.1:8004/v1",
+    "model": "Qwen3.6-35B-A3B-FP8",
+    "temperature": 0.2,
+    "maxTokens": 8192,
+    "timeoutSeconds": 180,
+    "chatTemplateKwargs": {
+      "enable_thinking": false
+    },
+    "hasApiKey": false
+  },
+  "company_count": 1,
+  "failure_count": 0,
+  "results": [
+    {
+      "schema_version": 1,
+      "enrichment_version": "llm_semantic_enrichment_v1",
+      "prompt_version": "financial_report_llm_semantic_v1",
+      "generated_at": "2026-05-26T13:38:51Z",
+      "company_id": "600418-江淮汽车",
+      "company_dir": "600418-江淮汽车",
+      "report_id": "2025-annual",
+      "provider": {
+        "enabled": true,
+        "providerName": "本地 vLLM / Qwen3.6",
+        "baseUrl": "http://127.0.0.1:8004/v1",
+        "model": "Qwen3.6-35B-A3B-FP8",
+        "temperature": 0.2,
+        "maxTokens": 8192,
+        "timeoutSeconds": 180,
+        "chatTemplateKwargs": {
+          "enable_thinking": false
+        },
+        "hasApiKey": false
+      },
+      "inputs": {
+        "company_json_sha256": "b26495cc8df376476baaa9f4ad4348b48d82672e5aa4118395fcf4d6326f2983",
+        "segments_sha256": "2abc492f2ee1b2cab5b03fb6866abda60c59bcb5b0c155ccba9fa31ba4c17e1f",
+        "evidence_semantic_sha256": "dda422d9a63e16571dba4e94647d066e819d085190aa444a651febfa2f2b066f",
+        "facts_sha256": "c92cc99b876ec38e824b8e42456fc1f82ed90ea8820252a0a4dbb8d21b84d29e",
+        "claims_sha256": "96bca519573230dd4d8e51bf1cb568688215daeb25b80e8927b379a32d260fee",
+        "artifact_manifest_sha256": "08b1dd5ca1570986088ad3393904f62f1987f165a17c1420078d2f3a3ac70d1f",
+        "request_payload_sha256": "275c9090b34ab4149035f1a7d39d16619999073a0967cbeb42d7fd01a6eb1694"
+      },
+      "counts": {
+        "selected_segments": 28,
+        "allowed_evidence": 28,
+        "business_profile": 3,
+        "claims": 3,
+        "risks": 1,
+        "events": 1,
+        "review_queue": 0
+      },
+      "output_dir": "/home/maoyd/wiki/companies/600418-江淮汽车/semantic/llm/2025-annual",
+      "raw_request_sha256": "ea23351a9b5e77d17400223ba4bba2270944927f0112aa106f4d18e71f3d974b",
+      "raw_response_sha256": "829a0c9600a35622aedf987a784b82d9ed70df97b85c56da5c060787eec41962",
+      "response_content_sha256": "2fcf4df6b2a0072050cbc6b35a0d10b69eb62144f88e0d878675b8f47282c329"
+    }
+  ],
+  "failures": []
+}

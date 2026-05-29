@@ -1,0 +1,72 @@
+---
+# finsight_tracking 系统配置
+version: "1.0.0"
+wiki_base: "/home/maoyd/wiki"
+tracking_dir: "tracking"
+
+# 模块开关
+modules:
+  module1_item_extractor: true
+  module2_sentiment_monitor: true
+  module3_metrics_tracker: true
+  module4_alert_trigger: true
+  module5_report_updater: true
+
+# 数据源配置（当前使用模拟数据，接入真实API时修改）
+data_sources:
+  cninfo:
+    enabled: false
+    base_url: "http://www.cninfo.com.cn/new/information"
+  eastmoney:
+    enabled: false
+    base_url: "https://datacenter-web.eastmoney.com"
+  cls:
+    enabled: false
+    base_url: "https://www.cls.cn"
+  xueqiu:
+    enabled: false
+    base_url: "https://xueqiu.com"
+
+# 预警规则配置
+alert_rules:
+  # 四级预警阈值
+  levels:
+    INFO:
+      color: "🔵"
+      notify: ["log"]
+    WATCH:
+      color: "🟡"
+      notify: ["log", "daily_report"]
+    WARNING:
+      color: "🟠"
+      notify: ["log", "daily_report", "alert_report"]
+    CRITICAL:
+      color: "🔴"
+      notify: ["log", "daily_report", "alert_report", "urgent_notify"]
+
+# 核心指标列表
+core_metrics:
+  - revenue
+  - net_profit
+  - gross_profit_margin
+  - net_profit_margin
+  - roe
+  - roa
+  - debt_ratio
+  - current_ratio
+  - quick_ratio
+  - inventory_turnover
+  - receivable_turnover
+  - operating_cash_flow_net
+  - eps
+
+# 跟踪事项分类
+categories:
+  - 财务承诺
+  - 风险信号
+  - 异常指标
+  - 关联交易
+  - 会计变更
+  - 监管动态
+  - 重大事项
+  - 行业变化

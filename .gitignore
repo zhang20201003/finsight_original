@@ -1,0 +1,87 @@
+# Dependencies
+node_modules/
+.venv/
+venv/
+*.egg-info/
+
+# Build outputs
+dist/
+dist-ssr/
+build/
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local env and secrets
+.env
+.env.*
+!.env.example
+auth.json
+*.key
+*.pem
+
+# Runtime databases and state
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+state.db*
+response_store.db*
+tasks.db*
+
+# Logs and process files
+logs/
+*.log
+*.pid
+*.runtime.lock
+gateway_state.json
+channel_directory.json
+models_dev_cache.json
+processes.json
+
+# Large runtime artifacts
+downloads/
+uploads/
+results/
+output/
+reports/
+cache/
+.cache/
+.financial_llm_cache/
+sandboxes/
+sessions/
+workspace/
+memories/
+plans/
+cron/output/
+
+# Data assets should be managed outside Git or via Git LFS
+*.pdf
+*.tar
+*.tar.gz
+*.zip
+*.7z
+*.parquet
+*.pkl
+*.pt
+*.pth
+*.safetensors
+*.xlsx
+*.xls
+*.bak
+*.bak_*
+data-pipeline/**/DB/EXPORT/
+
+# OS/editor
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Dependency lockfiles are source-controlled
+!uv.lock
+!package-lock.json

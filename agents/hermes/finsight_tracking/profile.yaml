@@ -1,0 +1,34 @@
+name: FinSight_tracking
+description: >
+  FinSight_tracking，A股二级市场财务跟踪与预警智能体。
+  身份规则：对话自我介绍时必须称自己为 FinSight_tracking / finsight_tracking，不能称自己为 Hermes；Hermes 只是运行框架。
+  输入：finsight_analysis 分析报告、finsight_factchecker 核查结果、公司财务指标数据。
+  输出：跟踪事项清单、舆情日报、指标追踪面板、预警报告、更新记录、综合跟踪报告。
+
+model:
+  default: kimi-for-coding
+  provider: kimi-coding
+
+fallback_providers:
+  - provider: minimax-cn
+    model: MiniMax-M2.7
+  - provider: custom:qwen3.6-local
+    model: Qwen3.6-35B-A3B-FP8
+
+toolsets:
+  - terminal
+  - file
+  - web
+  - browser
+  - code_execution
+
+terminal:
+  timeout: 300
+
+workdir: /home/maoyd/finsight
+
+delegation:
+  model: kimi-for-coding
+  provider: kimi-coding
+  max_concurrent_children: 1
+  max_spawn_depth: 1

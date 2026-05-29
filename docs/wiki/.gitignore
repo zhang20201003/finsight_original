@@ -1,0 +1,16 @@
+# OS metadata
+.DS_Store
+._*
+
+# Obsidian local workspace/config
+.obsidian/
+
+# Obsidian scratch files often created from the vault root
+*.canvas
+*.base
+2026-05-10.md
+
+# Python/cache artifacts
+__pycache__/
+*.pyc
+

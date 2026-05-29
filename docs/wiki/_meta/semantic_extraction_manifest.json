@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "rule_version": "single_company_subject_rules_v1",
+  "generated_at": "2026-05-26T13:38:19Z",
+  "company_count": 1,
+  "failure_count": 0,
+  "totals": {
+    "segments": 120,
+    "facts": 46,
+    "relations": 27,
+    "claims": 9,
+    "note_links": 24,
+    "document_links": 112,
+    "evidence": 214
+  },
+  "quality_min": {
+    "facts_with_evidence_ratio": 1.0,
+    "claims_with_evidence_ratio": 1.0,
+    "numeric_facts_with_metric_source_ratio": 1.0
+  },
+  "results": [
+    {
+      "company_id": "600418-江淮汽车",
+      "status": "ok",
+      "counts": {
+        "segments": 120,
+        "facts": 46,
+        "relations": 27,
+        "claims": 9,
+        "note_links": 24,
+        "document_links": 112,
+        "evidence": 214
+      },
+      "quality": {
+        "facts_with_evidence_ratio": 1.0,
+        "claims_with_evidence_ratio": 1.0,
+        "numeric_facts_with_metric_source_ratio": 1.0
+      }
+    }
+  ],
+  "failures": []
+}

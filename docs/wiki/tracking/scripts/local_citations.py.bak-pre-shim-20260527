@@ -1,0 +1,1132 @@
+#!/usr/bin/env python3
+"""Local Wiki citation helpers for tracking outputs and chat post-processing."""
+
+from __future__ import annotations
+
+import json
+import re
+import argparse
+from pathlib import Path
+from typing import Any
+
+
+WIKI_BASE = Path("/home/maoyd/wiki")
+
+METRIC_ALIASES = {
+    "商誉": {"商誉", "商誉账面价值", "商誉账面原值", "商誉减值准备", "商誉构成", "商誉明细", "goodwill"},
+    "营业收入": {"营业收入", "operating_revenue"},
+    "利润总额": {"利润总额", "total_profit"},
+    "归母净利润": {"归属于上市公司股东的净利润", "归母净利润", "parent_net_profit"},
+    "扣非归母净利润": {
+        "归属于上市公司股东的扣除非经常性损益的净利润",
+        "扣非归母净利润",
+        "deducted_parent_net_profit",
+    },
+    "经营现金流净额": {"经营活动产生的现金流量净额", "经营现金流净额", "operating_cash_flow_net"},
+    "基本每股收益": {"基本每股收益", "basic_eps"},
+    "扣非基本每股收益": {"扣除非经常性损益后的基本每股收益", "扣非基本每股收益", "deducted_basic_eps"},
+    "加权平均ROE": {"加权平均净资产收益率", "加权平均ROE", "weighted_avg_roe"},
+    "扣非加权平均ROE": {
+        "扣除非经常性损益后的加权平均净资产收益率",
+        "扣非加权平均ROE",
+        "deducted_weighted_avg_roe",
+    },
+}
+
+_TABLE_REF_CACHE: dict[tuple[str, str], dict[int, dict[str, Any]]] = {}
+_COMPANY_TASK_CACHE: dict[str, dict[str, Path]] = {}
+_COMPANY_ALIAS_CACHE: dict[str, list[Path]] = {}
+
+
+def read_json(path: Path, default: Any = None) -> Any:
+    try:
+        with path.open("r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def _to_int(value: Any) -> int | None:
+    try:
+        if value is None or value == "":
+            return None
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _normalize(text: Any) -> str:
+    return re.sub(r"[\s（）()_\-：:]+", "", str(text or "").lower())
+
+
+def _company_alias_index(wiki_base: Path = WIKI_BASE) -> dict[str, list[Path]]:
+    cache_key = str(wiki_base.resolve())
+    if cache_key in _COMPANY_ALIAS_CACHE:
+        return _COMPANY_ALIAS_CACHE[cache_key]
+
+    result: dict[str, list[Path]] = {}
+
+    def add_alias(alias: Any, company_dir: Path) -> None:
+        key = _normalize(alias)
+        if not key:
+            return
+        result.setdefault(key, [])
+        if company_dir not in result[key]:
+            result[key].append(company_dir)
+
+    catalog = read_json(wiki_base / "_meta" / "company_catalog.json", {}) or {}
+    for item in catalog.get("companies") or []:
+        rel_path = item.get("company_path")
+        company_id = item.get("company_id")
+        company_dir = wiki_base / rel_path if rel_path else wiki_base / "companies" / str(company_id or "")
+        if not company_dir.exists():
+            continue
+        add_alias(company_id, company_dir)
+        add_alias(item.get("stock_code"), company_dir)
+        add_alias(item.get("company_short_name"), company_dir)
+        add_alias(item.get("company_full_name"), company_dir)
+        for alias in item.get("aliases") or []:
+            add_alias(alias, company_dir)
+
+    companies_dir = wiki_base / "companies"
+    if companies_dir.exists():
+        for company_dir in companies_dir.glob("[0-9][0-9][0-9][0-9][0-9][0-9]-*"):
+            add_alias(company_dir.name, company_dir)
+            company = read_json(company_dir / "company.json", {}) or {}
+            add_alias(company.get("company_id"), company_dir)
+            add_alias(company.get("stock_code"), company_dir)
+            add_alias(company.get("company_short_name"), company_dir)
+            add_alias(company.get("company_full_name"), company_dir)
+            for alias in company.get("aliases") or []:
+                add_alias(alias, company_dir)
+
+    _COMPANY_ALIAS_CACHE[cache_key] = result
+    return result
+
+
+def _split_metric_tokens(metric_text: str | None) -> list[str]:
+    if not metric_text:
+        return []
+    return [item.strip() for item in re.split(r"[/,，、;；]+", metric_text) if item.strip()]
+
+
+def _numbers_from_text(text: str | None) -> list[int]:
+    if not text:
+        return []
+    return list(dict.fromkeys(int(item) for item in re.findall(r"\d+", text)))
+
+
+def _line_bounds_from_text(text: str | None) -> tuple[int | None, int | None]:
+    if not text:
+        return None, None
+    range_match = re.search(r"(\d+)\s*[-~～]\s*(\d+)", text)
+    if range_match:
+        start, end = int(range_match.group(1)), int(range_match.group(2))
+        return (min(start, end), max(start, end))
+    numbers = _numbers_from_text(text)
+    if not numbers:
+        return None, None
+    return numbers[0], numbers[0]
+
+
+def _company_task_index(wiki_base: Path = WIKI_BASE) -> dict[str, Path]:
+    cache_key = str(wiki_base.resolve())
+    if cache_key in _COMPANY_TASK_CACHE:
+        return _COMPANY_TASK_CACHE[cache_key]
+
+    result: dict[str, Path] = {}
+    companies_dir = wiki_base / "companies"
+    if companies_dir.exists():
+        for company_dir in companies_dir.glob("[0-9][0-9][0-9][0-9][0-9][0-9]-*"):
+            company = read_json(company_dir / "company.json", {}) or {}
+            for report in company.get("reports") or []:
+                task_id = report.get("task_id")
+                if task_id:
+                    result[str(task_id)] = company_dir
+            task_id = company.get("task_id")
+            if task_id:
+                result[str(task_id)] = company_dir
+
+    _COMPANY_TASK_CACHE[cache_key] = result
+    return result
+
+
+def find_company_dir_from_text(text: str, wiki_base: Path = WIKI_BASE) -> Path | None:
+    """Infer a company directory from a chat reply or report snippet."""
+    patterns = [
+        r"/home/maoyd/wiki/companies/([0-9]{6}-[^/\s`，,]+)",
+        r"companies/([0-9]{6}-[^/\s`，,]+)",
+        r"\b([0-9]{6}-[^\s`/，,]+)",
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, text)
+        if not match:
+            continue
+        candidate = wiki_base / "companies" / match.group(1)
+        if candidate.exists():
+            return candidate
+
+    stock_match = re.search(r"\b([0-9]{6})\b", text)
+    if stock_match:
+        matches = sorted((wiki_base / "companies").glob(f"{stock_match.group(1)}-*"))
+        if matches:
+            return matches[0]
+
+    for task_id in re.findall(r"\b[0-9a-fA-F-]{32,36}\b", text):
+        company_dir = _company_task_index(wiki_base).get(task_id)
+        if company_dir and company_dir.exists():
+            return company_dir
+
+    normalized_text = _normalize(text)
+    alias_matches: list[tuple[int, str, Path]] = []
+    for alias, company_dirs in _company_alias_index(wiki_base).items():
+        if len(alias) < 2 or alias not in normalized_text:
+            continue
+        for company_dir in company_dirs:
+            alias_matches.append((len(alias), alias, company_dir))
+    if alias_matches:
+        alias_matches.sort(key=lambda item: (-item[0], item[1], str(item[2])))
+        return alias_matches[0][2]
+    return None
+
+
+def primary_report(company_dir: Path) -> dict[str, Any]:
+    company = read_json(company_dir / "company.json", {}) or {}
+    reports = company.get("reports") or []
+    report_id = company.get("primary_report_id")
+    report = next((item for item in reports if item.get("report_id") == report_id), None)
+    if not report and reports:
+        report = reports[0]
+        report_id = report.get("report_id")
+    report = report or {}
+    report_id = report_id or "2025-annual"
+    doc_rel = report.get("document_full") or f"reports/{report_id}/document_full.json"
+    return {
+        "report_id": report_id,
+        "task_id": report.get("task_id") or company.get("task_id"),
+        "document_full": company_dir / doc_rel,
+    }
+
+
+def _put_ref(refs: dict[int, dict[str, Any]], table_index: Any, source: dict[str, Any]) -> None:
+    table_no = _to_int(table_index)
+    page = _to_int(source.get("pdf_page_number") or source.get("pdf_page"))
+    if table_no is None or page is None:
+        return
+    existing = refs.get(table_no)
+    if existing and existing.get("pdf_page_number"):
+        return
+    refs[table_no] = {
+        "table_index": table_no,
+        "pdf_page_number": page,
+        "md_line": _to_int(source.get("md_line") or source.get("line")),
+    }
+
+
+def _collect_table_refs(obj: Any, refs: dict[int, dict[str, Any]]) -> None:
+    if isinstance(obj, dict):
+        _put_ref(refs, obj.get("table_index"), obj)
+        for value in obj.values():
+            _collect_table_refs(value, refs)
+    elif isinstance(obj, list):
+        for item in obj:
+            _collect_table_refs(item, refs)
+
+
+def table_ref_map(company_dir: Path, report_id: str | None = None) -> dict[int, dict[str, Any]]:
+    report = primary_report(company_dir)
+    resolved_report_id = report_id or report["report_id"]
+    cache_key = (str(company_dir.resolve()), resolved_report_id)
+    if cache_key in _TABLE_REF_CACHE:
+        return _TABLE_REF_CACHE[cache_key]
+
+    refs: dict[int, dict[str, Any]] = {}
+
+    pdf_refs = read_json(company_dir / "evidence" / "pdf_refs.json", {}) or {}
+    for ref in pdf_refs.get("refs") or []:
+        _put_ref(refs, ref.get("table_index"), ref)
+
+    document_full = read_json(report["document_full"], {}) or {}
+    _collect_table_refs(document_full, refs)
+
+    _TABLE_REF_CACHE[cache_key] = refs
+    return refs
+
+
+def _metric_matches(metric: dict[str, Any], token: str) -> bool:
+    metric_candidates = {
+        metric.get("name"),
+        metric.get("canonical_name"),
+    }
+    token_norm = _normalize(token)
+    metric_norms = {_normalize(item) for item in metric_candidates if item}
+
+    acceptable = {token_norm}
+    for alias, values in METRIC_ALIASES.items():
+        alias_norm = _normalize(alias)
+        value_norms = {_normalize(value) for value in values}
+        if token_norm == alias_norm or token_norm in value_norms:
+            acceptable.add(alias_norm)
+            acceptable.update(value_norms)
+
+    return bool(acceptable & metric_norms)
+
+
+def _record_matches_tokens(record: dict[str, Any], tokens: list[str]) -> bool:
+    if not tokens:
+        return True
+
+    candidates = {
+        record.get("metric"),
+        record.get("metric_name"),
+        record.get("metric_key"),
+        record.get("canonical_name"),
+        record.get("item_name"),
+        record.get("claim"),
+        record.get("title"),
+    }
+    candidate_norms = {_normalize(item) for item in candidates if item}
+    if not candidate_norms:
+        return False
+
+    for token in tokens:
+        token_norm = _normalize(token)
+        acceptable = {token_norm}
+        for alias, values in METRIC_ALIASES.items():
+            alias_norm = _normalize(alias)
+            value_norms = {_normalize(value) for value in values}
+            if token_norm == alias_norm or token_norm in value_norms:
+                acceptable.add(alias_norm)
+                acceptable.update(value_norms)
+        if acceptable & candidate_norms:
+            return True
+        # Evidence indexes use richer names than key_metrics. A conservative
+        # substring fallback helps match "流动负债占比" style references without
+        # reintroducing the broad key_metrics matching bug.
+        if len(token_norm) >= 4 and any(token_norm in item or item in token_norm for item in candidate_norms):
+            return True
+    return False
+
+
+def _node_matches_tokens(node: dict[str, Any], tokens: list[str]) -> bool:
+    if not tokens:
+        return True
+    candidates = {
+        node.get("name"),
+        node.get("title"),
+        node.get("note_title"),
+        node.get("heading"),
+        node.get("preview"),
+    }
+    return _record_matches_tokens({key: value for key, value in {
+        "metric_name": " ".join(str(item) for item in candidates if item),
+    }.items()}, tokens)
+
+
+def _question_prefers_detail(metric_text: str | None) -> bool:
+    text = str(metric_text or "")
+    return any(keyword in text for keyword in ("构成", "明细", "减值", "准备", "变动", "附注", "详情", "组成"))
+
+
+def _semantic_relation_filter(metric_text: str | None) -> set[str]:
+    text = str(metric_text or "")
+    relations: set[str] = set()
+    if any(keyword in text for keyword in ("减值", "准备", "减值准备")):
+        relations.add("impairment_detail")
+    if any(keyword in text for keyword in ("构成", "组成", "明细", "原值", "账面原值")):
+        relations.update({"composition_detail", "movement_detail"})
+    if "变动" in text:
+        relations.add("movement_detail")
+    return relations
+
+
+def _record_matches_raw_fields(record: dict[str, Any], *, table_text: str | None = None, line_text: str | None = None) -> bool:
+    table_numbers = set(_numbers_from_text(table_text))
+    line_numbers = set(_numbers_from_text(line_text))
+
+    source = record.get("source") if isinstance(record.get("source"), dict) else {}
+    table_index = _to_int(record.get("table_index") or record.get("source_table_index") or source.get("table_index"))
+    md_line = _to_int(
+        record.get("md_line")
+        or record.get("markdown_line")
+        or record.get("line")
+        or source.get("md_line")
+        or source.get("markdown_line")
+        or source.get("line")
+    )
+
+    table_ok = not table_numbers or table_index in table_numbers
+    line_ok = not line_numbers or md_line in line_numbers
+    return table_ok and line_ok
+
+
+def _period_matches(record: dict[str, Any], period_text: str | None) -> bool:
+    years = re.findall(r"20\d{2}", period_text or "")
+    if not years:
+        return True
+    haystack = " ".join(str(record.get(key) or "") for key in ("period", "report_year", "report_id"))
+    return any(year in haystack for year in years)
+
+
+def _period_years(period_text: str | None, values: dict[str, Any]) -> list[str]:
+    years = re.findall(r"20\d{2}", period_text or "")
+    if years:
+        return list(dict.fromkeys(years))
+    return sorted((values or {}).keys(), reverse=True)[:1]
+
+
+def _with_urls(ref: dict[str, Any]) -> dict[str, Any]:
+    task_id = ref.get("task_id")
+    page = ref.get("pdf_page")
+    table_index = ref.get("table_index")
+    if task_id and page:
+        ref["open_pdf_page_url"] = f"/api/pdf_page/{task_id}/{page}"
+        ref["open_source_page_url"] = f"/api/source/{task_id}/page/{page}"
+    if task_id and table_index:
+        ref["open_source_table_url"] = f"/api/source/{task_id}/table/{table_index}"
+    return ref
+
+
+def _ref_from_record(company_dir: Path, record: dict[str, Any], source_type: str, file_name: str) -> dict[str, Any] | None:
+    report = primary_report(company_dir)
+    source = record.get("source") if isinstance(record.get("source"), dict) else {}
+    table_index = _to_int(
+        record.get("table_index")
+        or record.get("source_table_index")
+        or source.get("table_index")
+    )
+    table_ref = table_ref_map(company_dir, record.get("report_id") or report["report_id"]).get(table_index or -1, {})
+    page = _to_int(
+        record.get("pdf_page")
+        or record.get("pdf_page_number")
+        or record.get("source_page_number")
+        or source.get("pdf_page")
+        or source.get("pdf_page_number")
+        or source.get("source_page_number")
+        or table_ref.get("pdf_page_number")
+    )
+    md_line = _to_int(
+        record.get("md_line")
+        or record.get("markdown_line")
+        or record.get("line")
+        or source.get("md_line")
+        or source.get("markdown_line")
+        or source.get("line")
+        or table_ref.get("md_line")
+    )
+    task_id = record.get("task_id") or source.get("task_id") or report.get("task_id")
+    if not task_id and not page and table_index is None:
+        return None
+
+    return _with_urls({
+        "source_type": source_type,
+        "file": file_name,
+        "metric": record.get("metric_name") or record.get("item_name") or record.get("metric") or record.get("canonical_name"),
+        "canonical_name": record.get("canonical_name") or record.get("metric_key"),
+        "period": record.get("period") or source.get("period") or record.get("report_year"),
+        "task_id": task_id,
+        "pdf_page": page,
+        "table_index": table_index,
+        "md_line": md_line,
+        "value": record.get("value"),
+        "raw_value": record.get("raw_value"),
+        "unit": record.get("raw_unit") or record.get("unit"),
+        "statement_type": record.get("statement_type"),
+        "evidence_id": record.get("evidence_id"),
+    })
+
+
+def _iter_records(obj: Any) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    if isinstance(obj, dict):
+        if any(key in obj for key in ("metric_name", "metric_key", "canonical_name", "item_name", "table_index", "source")):
+            records.append(obj)
+        for value in obj.values():
+            records.extend(_iter_records(value))
+    elif isinstance(obj, list):
+        for item in obj:
+            records.extend(_iter_records(item))
+    return records
+
+
+def _collect_line_table_records(obj: Any, records: list[dict[str, Any]]) -> None:
+    if isinstance(obj, dict):
+        table_index = _to_int(obj.get("table_index"))
+        line = _to_int(obj.get("line") or obj.get("md_line") or obj.get("markdown_line"))
+        if table_index is not None and line is not None:
+            records.append(obj)
+        for value in obj.values():
+            _collect_line_table_records(value, records)
+    elif isinstance(obj, list):
+        for item in obj:
+            _collect_line_table_records(item, records)
+
+
+def _record_page(record: dict[str, Any]) -> int | None:
+    return _to_int(record.get("pdf_page_number") or record.get("pdf_page"))
+
+
+def _pdf_page_from_markdown_line(report_md: Path, line_number: int | None) -> int | None:
+    if line_number is None or not report_md.exists():
+        return None
+    try:
+        lines = report_md.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except Exception:
+        return None
+
+    index = max(0, min(line_number - 1, len(lines) - 1))
+    page: int | None = None
+    for current in range(index, -1, -1):
+        match = re.search(r"\[PDF_PAGE:\s*(\d+)\]", lines[current])
+        if match:
+            page = int(match.group(1))
+            break
+    return page
+
+
+def _dedupe_refs(refs: list[dict[str, Any]], limit: int | None = None) -> list[dict[str, Any]]:
+    output: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for ref in refs:
+        key = (
+            ref.get("task_id"),
+            ref.get("pdf_page"),
+            ref.get("table_index"),
+            ref.get("md_line"),
+            ref.get("metric"),
+            ref.get("period"),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        output.append(ref)
+        if limit and len(output) >= limit:
+            break
+    return output
+
+
+def resolve_key_metric_refs(
+    company_dir: Path,
+    metric_text: str | None = None,
+    period_text: str | None = None,
+) -> list[dict[str, Any]]:
+    """Resolve key_metrics.json sources to PDF pages via local wiki artifacts."""
+    key_metrics = read_json(company_dir / "metrics" / "key_metrics.json", {}) or {}
+    metrics = key_metrics.get("data") or []
+    tokens = _split_metric_tokens(metric_text)
+    report = primary_report(company_dir)
+    table_refs = table_ref_map(company_dir, report["report_id"])
+
+    output: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+
+    for metric in metrics:
+        if tokens and not any(_metric_matches(metric, token) for token in tokens):
+            continue
+        years = _period_years(period_text, metric.get("values") or {})
+        for year in years:
+            source = (metric.get("sources") or {}).get(str(year)) or {}
+            table_index = _to_int(source.get("table_index"))
+            table_ref = table_refs.get(table_index or -1, {})
+            page = _to_int(source.get("pdf_page") or table_ref.get("pdf_page_number"))
+            md_line = _to_int(source.get("md_line") or source.get("line") or table_ref.get("md_line"))
+            key = (metric.get("canonical_name"), year, table_index, page, md_line)
+            if key in seen:
+                continue
+            seen.add(key)
+            output.append(_with_urls({
+                "source_type": "wiki_metrics",
+                "file": "metrics/key_metrics.json",
+                "metric": metric.get("name") or metric.get("canonical_name"),
+                "canonical_name": metric.get("canonical_name"),
+                "period": year,
+                "task_id": report.get("task_id"),
+                "pdf_page": page,
+                "table_index": table_index,
+                "md_line": md_line,
+            }))
+
+    return output
+
+
+def resolve_three_statement_refs(
+    company_dir: Path,
+    metric_text: str | None = None,
+    period_text: str | None = None,
+    table_text: str | None = None,
+    line_text: str | None = None,
+    limit: int | None = 12,
+) -> list[dict[str, Any]]:
+    """Resolve three_statements.json source objects to PDF/table URLs."""
+    payload = read_json(company_dir / "metrics" / "three_statements.json", {}) or {}
+    records = _iter_records(payload.get("data") or payload)
+    tokens = _split_metric_tokens(metric_text)
+
+    candidates: list[dict[str, Any]] = []
+    for record in records:
+        if tokens and not _record_matches_tokens(record, tokens):
+            continue
+        if not _period_matches(record, period_text):
+            continue
+        candidates.append(record)
+
+    exact_records = [
+        record
+        for record in candidates
+        if _record_matches_raw_fields(record, table_text=table_text, line_text=line_text)
+    ]
+    selected_records = exact_records or candidates
+
+    refs: list[dict[str, Any]] = []
+    for record in selected_records:
+        ref = _ref_from_record(company_dir, record, "wiki_metrics", "metrics/three_statements.json")
+        if ref:
+            refs.append(ref)
+
+    return _dedupe_refs(refs, limit)
+
+
+def resolve_evidence_refs(
+    company_dir: Path,
+    metric_text: str | None = None,
+    period_text: str | None = None,
+    evidence_id: str | None = None,
+    table_text: str | None = None,
+    limit: int | None = 12,
+) -> list[dict[str, Any]]:
+    evidence_index = read_json(company_dir / "evidence" / "evidence_index.json", {}) or {}
+    records = evidence_index.get("evidence") or []
+    tokens = _split_metric_tokens(metric_text)
+    table_numbers = set(_numbers_from_text(table_text))
+
+    refs: list[dict[str, Any]] = []
+    for record in records:
+        if evidence_id and str(record.get("evidence_id") or "") != evidence_id:
+            continue
+        if table_numbers and _to_int(record.get("table_index")) not in table_numbers:
+            continue
+        if tokens and not _record_matches_tokens(record, tokens):
+            continue
+        if not _period_matches(record, period_text):
+            continue
+        ref = _ref_from_record(company_dir, record, "wiki_evidence", "evidence/evidence_index.json")
+        if ref:
+            refs.append(ref)
+    return _dedupe_refs(refs, limit)
+
+
+def resolve_semantic_refs(
+    company_dir: Path,
+    metric_text: str | None = None,
+    period_text: str | None = None,
+    evidence_id: str | None = None,
+    table_text: str | None = None,
+    limit: int | None = 12,
+) -> list[dict[str, Any]]:
+    semantic = read_json(company_dir / "semantic" / "evidence_semantic.json", {}) or {}
+    records = semantic.get("evidence") or semantic.get("items") or []
+    if isinstance(semantic, list):
+        records = semantic
+    if not isinstance(records, list):
+        return []
+
+    tokens = _split_metric_tokens(metric_text)
+    table_numbers = set(_numbers_from_text(table_text))
+    refs: list[dict[str, Any]] = []
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        if evidence_id and str(record.get("evidence_id") or "") != evidence_id:
+            continue
+        if table_numbers and _to_int(record.get("table_index")) not in table_numbers:
+            continue
+        if tokens and not _record_matches_tokens(record, tokens):
+            continue
+        if not _period_matches(record, period_text):
+            continue
+        ref = _ref_from_record(company_dir, record, "wiki_semantic", "semantic/evidence_semantic.json")
+        if ref:
+            refs.append(ref)
+    return _dedupe_refs(refs, limit)
+
+
+def resolve_document_link_refs(
+    company_dir: Path,
+    metric_text: str | None = None,
+    period_text: str | None = None,
+    link_type: str | None = None,
+    target_use_case: str | None = None,
+    limit: int | None = 12,
+) -> list[dict[str, Any]]:
+    payload = read_json(company_dir / "semantic" / "document_links.json", {}) or {}
+    links = payload.get("links") if isinstance(payload.get("links"), list) else []
+    tokens = _split_metric_tokens(metric_text)
+    prefer_detail = _question_prefers_detail(metric_text)
+    relation_filter = _semantic_relation_filter(metric_text)
+    report = primary_report(company_dir)
+
+    refs: list[dict[str, Any]] = []
+    for link in links:
+        if not isinstance(link, dict):
+            continue
+        if link_type and link.get("link_type") != link_type:
+            continue
+        relation = link.get("relation") if isinstance(link.get("relation"), dict) else {}
+        if target_use_case and relation.get("semantic_relation") != target_use_case:
+            continue
+        if relation_filter and relation.get("semantic_relation") not in relation_filter:
+            continue
+        source = link.get("source") if isinstance(link.get("source"), dict) else {}
+        target = link.get("target") if isinstance(link.get("target"), dict) else {}
+        if tokens and not (_node_matches_tokens(source, tokens) or _node_matches_tokens(target, tokens)):
+            continue
+        if prefer_detail and target.get("kind") != "note_table":
+            continue
+        chosen = target if prefer_detail or target.get("kind") in {"note_table", "note"} else source or target
+        page = _to_int(chosen.get("pdf_page") or chosen.get("pdf_page_number"))
+        table_index = _to_int(chosen.get("table_index"))
+        md_line = _to_int(chosen.get("md_line") or chosen.get("line"))
+        if page is None and table_index is None:
+            continue
+        refs.append(_with_urls({
+            "source_type": "wiki_document_links",
+            "file": "semantic/document_links.json",
+            "metric": target.get("title") or target.get("name") or source.get("name") or source.get("title"),
+            "canonical_name": relation.get("semantic_relation"),
+            "period": period_text or payload.get("report_id"),
+            "task_id": report.get("task_id"),
+            "pdf_page": page,
+            "table_index": table_index,
+            "md_line": md_line,
+            "document_link_id": link.get("document_link_id"),
+            "link_type": link.get("link_type"),
+            "target_kind": chosen.get("kind"),
+        }))
+    return _dedupe_refs(refs, limit)
+
+
+def resolve_table_refs(company_dir: Path, table_text: str | None, task_id: str | None = None) -> list[dict[str, Any]]:
+    table_numbers = _numbers_from_text(table_text)
+    if not table_numbers:
+        return []
+    report = primary_report(company_dir)
+    refs_by_table = table_ref_map(company_dir, report["report_id"])
+    refs: list[dict[str, Any]] = []
+    for table_index in table_numbers:
+        table_ref = refs_by_table.get(table_index)
+        if not table_ref:
+            continue
+        refs.append(_with_urls({
+            "source_type": "wiki_table",
+            "file": f"reports/{report['report_id']}/document_full.json",
+            "task_id": task_id or report.get("task_id"),
+            "pdf_page": table_ref.get("pdf_page_number"),
+            "table_index": table_index,
+            "md_line": table_ref.get("md_line"),
+        }))
+    return _dedupe_refs(refs)
+
+
+def resolve_report_markdown_refs(
+    company_dir: Path,
+    file_name: str | None = None,
+    line_text: str | None = None,
+    table_text: str | None = None,
+    page_text: str | None = None,
+    metric_text: str | None = None,
+) -> list[dict[str, Any]]:
+    report = primary_report(company_dir)
+    report_id = report["report_id"]
+    report_rel = file_name if file_name and file_name.startswith("reports/") else f"reports/{report_id}/report.md"
+    report_md = company_dir / report_rel
+    line_start, line_end = _line_bounds_from_text(line_text)
+    markdown_page = _pdf_page_from_markdown_line(report_md, line_start)
+    cited_pages = _numbers_from_text(page_text)
+    # For report.md citations, the nearest [PDF_PAGE: n] marker is the
+    # authoritative markdown-to-PDF anchor. Citation table_index values can come
+    # from a different derived table namespace and must not override this page.
+    pdf_page = markdown_page or (cited_pages[0] if cited_pages else None)
+
+    document_full = read_json(report["document_full"], {}) or {}
+    records: list[dict[str, Any]] = []
+    _collect_line_table_records(document_full, records)
+    page_records = [
+        record
+        for record in records
+        if pdf_page is None or _record_page(record) == pdf_page
+    ]
+
+    selected: list[dict[str, Any]] = []
+    if line_start is not None:
+        window_start = line_start - 8
+        window_end = (line_end or line_start) + 8
+        selected = [
+            record
+            for record in page_records
+            if (line := _to_int(record.get("line") or record.get("md_line") or record.get("markdown_line"))) is not None
+            and window_start <= line <= window_end
+        ]
+
+    if not selected and pdf_page is not None and metric_text:
+        metric_tokens = [_normalize(token) for token in _split_metric_tokens(metric_text)]
+        selected = [
+            record
+            for record in page_records
+            if any(
+                token
+                and (
+                    token in _normalize(record.get("preview"))
+                    or token in _normalize(record.get("heading"))
+                    or token in _normalize(record.get("title"))
+                    or token in _normalize(record.get("canonical_name"))
+                )
+                for token in metric_tokens
+            )
+        ]
+
+    if not selected and pdf_page is not None:
+        selected = page_records
+
+    if not selected and table_text and pdf_page is None:
+        table_numbers = set(_numbers_from_text(table_text))
+        selected = [
+            record
+            for record in records
+            if _to_int(record.get("table_index")) in table_numbers
+        ]
+
+    refs: list[dict[str, Any]] = []
+    for record in selected:
+        table_index = _to_int(record.get("table_index"))
+        line = _to_int(record.get("line") or record.get("md_line") or record.get("markdown_line"))
+        page = _to_int(record.get("pdf_page_number") or record.get("pdf_page") or pdf_page)
+        if table_index is None and page is None:
+            continue
+        refs.append(_with_urls({
+            "source_type": "wiki_report",
+            "file": report_rel,
+            "task_id": report.get("task_id"),
+            "pdf_page": page,
+            "table_index": table_index,
+            "md_line": line,
+        }))
+
+    if refs:
+        return _dedupe_refs(refs, limit=6)
+
+    if pdf_page is not None:
+        return [_with_urls({
+            "source_type": "wiki_report",
+            "file": report_rel,
+            "task_id": report.get("task_id"),
+            "pdf_page": pdf_page,
+            "table_index": None,
+            "md_line": line_start,
+        })]
+
+    return []
+
+
+def resolve_citation_refs(
+    company_text: str,
+    metric_text: str | None = None,
+    period_text: str | None = None,
+    *,
+    source_type: str = "wiki_metrics",
+    file_name: str = "metrics/three_statements.json",
+    table_text: str | None = None,
+    line_text: str | None = None,
+    page_text: str | None = None,
+    evidence_id: str | None = None,
+    wiki_base: Path = WIKI_BASE,
+) -> dict[str, Any]:
+    company_dir = find_company_dir_from_text(company_text, wiki_base)
+    if not company_dir:
+        return {
+            "status": "company_not_found",
+            "company_text": company_text,
+            "metric": metric_text,
+            "period": period_text,
+            "refs": [],
+            "notes": ["未能从公司名/股票代码定位 wiki 公司目录"],
+        }
+
+    refs: list[dict[str, Any]] = []
+    evidence_refs: list[dict[str, Any]] = []
+    notes: list[str] = []
+
+    if metric_text or evidence_id:
+        evidence_refs = resolve_evidence_refs(company_dir, metric_text, period_text, evidence_id, table_text)
+        if not evidence_refs and table_text:
+            evidence_refs = resolve_evidence_refs(company_dir, metric_text, period_text, evidence_id)
+        if not evidence_refs:
+            notes.append("该指标在 evidence_index.json 中无独立条目，以下定位来自指定来源或 fallback 解析")
+
+    if file_name.endswith("report.md") or "/report.md" in file_name:
+        refs = resolve_report_markdown_refs(company_dir, file_name, line_text, table_text, page_text, metric_text)
+    elif source_type in {"wiki_document_links", "document_links"} or "document_links.json" in file_name:
+        refs = resolve_document_link_refs(company_dir, metric_text, period_text)
+    elif source_type == "wiki_metrics" and "three_statements.json" in file_name:
+        refs = resolve_three_statement_refs(company_dir, metric_text, period_text, table_text, line_text)
+    elif source_type == "wiki_metrics" and "key_metrics.json" in file_name:
+        refs = resolve_key_metric_refs(company_dir, metric_text, period_text)
+    elif source_type in {"wiki_evidence", "wiki_index"} or "evidence_index.json" in file_name:
+        refs = evidence_refs or resolve_evidence_refs(company_dir, metric_text, period_text, evidence_id, table_text)
+    elif source_type in {"wiki_semantic", "semantic"} or "evidence_semantic.json" in file_name:
+        refs = resolve_semantic_refs(company_dir, metric_text, period_text, evidence_id, table_text)
+
+    if not refs and table_text:
+        refs = resolve_table_refs(company_dir, table_text)
+    if not refs and _question_prefers_detail(metric_text):
+        refs = resolve_document_link_refs(company_dir, metric_text, period_text)
+    if not refs and evidence_refs:
+        refs = evidence_refs
+
+    report = primary_report(company_dir)
+    return {
+        "status": "ok" if refs else "no_refs",
+        "company_id": company_dir.name,
+        "report_id": report.get("report_id"),
+        "task_id": report.get("task_id"),
+        "metric": metric_text,
+        "period": period_text,
+        "source_type": source_type,
+        "file": file_name,
+        "evidence_index_hit": bool(evidence_refs),
+        "notes": notes,
+        "refs": refs,
+    }
+
+
+def collect_company_evidence_refs(
+    company_dir: Path,
+    metric_text: str | None = None,
+    period_text: str | None = None,
+    limit: int = 24,
+) -> list[dict[str, Any]]:
+    refs = resolve_evidence_refs(company_dir, metric_text, period_text, limit=limit)
+    if len(refs) < limit:
+        refs.extend(resolve_key_metric_refs(company_dir, metric_text, period_text))
+    if len(refs) < limit:
+        refs.extend(resolve_semantic_refs(company_dir, metric_text, period_text, limit=limit))
+    return _dedupe_refs(refs, limit)
+
+
+def resolve_analysis_refs(company_dir: Path, file_name: str | None = None) -> list[dict[str, Any]]:
+    analysis_dir = company_dir / "analysis"
+    candidates = []
+    if file_name:
+        candidates.append(analysis_dir / Path(file_name).name)
+    candidates.extend(sorted(analysis_dir.glob("*.md")))
+
+    path = next((item for item in candidates if item.exists() and item.name != "README.md"), None)
+    if not path:
+        return []
+
+    refs: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        if not line.lstrip().startswith("["):
+            continue
+        task_match = re.search(r"(?:evidence_id/)?task_id=([0-9a-fA-F-]{32,36})", line)
+        page_match = re.search(r"pdf_page(?:_number)?=([0-9]+)", line)
+        table_match = re.search(r"table_index=([0-9]+)", line)
+        md_line_match = re.search(r"md_line=([0-9]+)", line)
+        if not task_match or not page_match:
+            continue
+        ref = {
+            "source_type": "wiki_analysis",
+            "file": str(path.relative_to(company_dir)),
+            "task_id": task_match.group(1),
+            "pdf_page": int(page_match.group(1)),
+            "table_index": int(table_match.group(1)) if table_match else None,
+            "md_line": int(md_line_match.group(1)) if md_line_match else None,
+        }
+        key = (ref["task_id"], ref["pdf_page"], ref.get("table_index"), ref.get("md_line"))
+        if key in seen:
+            continue
+        seen.add(key)
+        refs.append(_with_urls(ref))
+    return refs
+
+
+def format_ref_summary(refs: list[dict[str, Any]]) -> str:
+    if not refs:
+        return "证据链不完整：未解析到 PDF 页码"
+    pieces = []
+    for ref in refs:
+        page = ref.get("pdf_page") or "未返回"
+        table = ref.get("table_index") or "未返回"
+        line = ref.get("md_line") or "未返回"
+        pieces.append(f"pdf_page={page}, table_index={table}, md_line={line}")
+    return "；".join(dict.fromkeys(pieces))
+
+
+def _unique_values(refs: list[dict[str, Any]], key: str) -> list[str]:
+    values = []
+    for ref in refs:
+        value = ref.get(key)
+        if value is None or value == "":
+            continue
+        values.append(str(value))
+    return list(dict.fromkeys(values))
+
+
+def _replace_or_append_field(line: str, names: tuple[str, ...], value: str) -> str:
+    if not value:
+        return line
+    for name in names:
+        pattern = rf"({re.escape(name)}=)(未返回|N/A|None|null)"
+        if re.search(pattern, line):
+            return re.sub(pattern, rf"\g<1>{value}", line, count=1)
+        pattern_any = rf"({re.escape(name)}=)([^,，\n]+)"
+        if re.search(pattern_any, line):
+            return re.sub(pattern_any, rf"\g<1>{value}", line, count=1)
+    return f"{line}, {names[0]}={value}"
+
+
+def _line_has_complete_trace(line: str) -> bool:
+    has_task = re.search(r"\b(?:evidence_id/)?task_id=[0-9a-fA-F-]{32,36}\b", line)
+    has_page = re.search(r"\bpdf_page(?:_number)?=[0-9]+", line)
+    has_table = re.search(r"\btable_index=[0-9]+", line)
+    return bool(has_task and (has_page or has_table))
+
+
+def enrich_citation_line(line: str, context_text: str, wiki_base: Path = WIKI_BASE) -> str:
+    """Fill task_id/pdf_page/table_index/md_line for local wiki citation lines."""
+    if "未返回" not in line and _line_has_complete_trace(line):
+        return line
+
+    company_dir = find_company_dir_from_text(context_text, wiki_base)
+    if not company_dir:
+        return line
+
+    source_match = re.search(r"source_type=([^,，]+)", line)
+    file_match = re.search(r"file=([^,，]+)", line)
+    metric_match = re.search(r"metric=([^,，]+)", line)
+    period_match = re.search(r"period=([^,，]+)", line)
+    evidence_match = re.search(r"evidence_id=([^,，\s]+)", line)
+    task_match = re.search(r"\b(?:evidence_id/)?task_id=([0-9a-fA-F-]{32,36})", line)
+    table_match = re.search(r"\btable_index=([^,，\n]+)", line)
+
+    source_type = source_match.group(1).strip() if source_match else ""
+    file_name = file_match.group(1).strip() if file_match else ""
+    metric_text = metric_match.group(1).strip() if metric_match else ""
+    period_text = period_match.group(1).strip() if period_match else ""
+    evidence_id = evidence_match.group(1).strip() if evidence_match else ""
+    task_id = task_match.group(1).strip() if task_match else ""
+    table_text = table_match.group(1).strip() if table_match else ""
+
+    refs: list[dict[str, Any]] = []
+    line_match = re.search(r"\bmd_line=([^,，\n]+)", line)
+    line_text = line_match.group(1).strip() if line_match else ""
+    page_match = re.search(r"\bpdf_page(?:_number)?=([^,，\n]+)", line)
+    page_text = page_match.group(1).strip() if page_match else ""
+
+    if file_name.endswith("report.md") or "/report.md" in file_name:
+        refs = resolve_report_markdown_refs(company_dir, file_name, line_text, table_text, page_text, metric_text)
+    elif source_type == "wiki_metrics" and "three_statements.json" in file_name:
+        refs = resolve_three_statement_refs(company_dir, metric_text, period_text, table_text, line_text)
+    elif source_type == "wiki_metrics" and "key_metrics.json" in file_name:
+        refs = resolve_key_metric_refs(company_dir, metric_text, period_text)
+    elif source_type == "wiki_analysis":
+        refs = resolve_analysis_refs(company_dir, file_name)
+    elif source_type in {"wiki_document_links", "document_links"} or "document_links.json" in file_name:
+        refs = resolve_document_link_refs(company_dir, metric_text, period_text)
+    elif source_type in {"wiki_evidence", "wiki_index"} or "evidence_index.json" in file_name:
+        refs = resolve_evidence_refs(company_dir, metric_text, period_text, evidence_id, table_text)
+    elif source_type in {"wiki_semantic", "semantic"} or "evidence_semantic.json" in file_name:
+        refs = resolve_semantic_refs(company_dir, metric_text, period_text, evidence_id, table_text)
+
+    if not refs and table_text:
+        refs = resolve_table_refs(company_dir, table_text, task_id)
+    if not refs and _question_prefers_detail(metric_text):
+        refs = resolve_document_link_refs(company_dir, metric_text, period_text)
+
+    if not refs:
+        report = primary_report(company_dir)
+        task_id = report.get("task_id")
+        return _replace_or_append_field(line, ("evidence_id/task_id", "task_id"), task_id) if task_id else line
+
+    task_ids = _unique_values(refs, "task_id")
+    pages = _unique_values(refs, "pdf_page")
+    tables = _unique_values(refs, "table_index")
+    lines = _unique_values(refs, "md_line")
+
+    line = _replace_or_append_field(line, ("evidence_id/task_id", "task_id"), task_ids[0] if task_ids else "")
+    line = _replace_or_append_field(line, ("pdf_page", "pdf_page_number"), ",".join(pages))
+    line = _replace_or_append_field(line, ("table_index",), ",".join(tables))
+    line = _replace_or_append_field(line, ("md_line",), ",".join(lines))
+    return line
+
+
+def _format_citation_lines(result: dict[str, Any]) -> str:
+    refs = result.get("refs") or []
+    if not refs:
+        note = "；".join(result.get("notes") or []) or "未解析到可打开来源"
+        return f"证据链不完整：{note}"
+
+    lines = []
+    for idx, ref in enumerate(refs, start=1):
+        page = ref.get("pdf_page") or "未返回"
+        table = ref.get("table_index") or "未返回"
+        line = ref.get("md_line") or "未返回"
+        task_id = ref.get("task_id") or result.get("task_id") or "未返回"
+        pieces = [
+            f"[{idx}] source_type={ref.get('source_type') or result.get('source_type')}",
+            f"file={ref.get('file') or result.get('file')}",
+            f"metric={ref.get('metric') or result.get('metric') or '未返回'}",
+            f"period={ref.get('period') or result.get('period') or '未返回'}",
+            f"task_id={task_id}",
+            f"pdf_page={page}",
+            f"table_index={table}",
+            f"md_line={line}",
+        ]
+        links = []
+        if ref.get("open_pdf_page_url"):
+            links.append(f"[打开PDF页]({ref['open_pdf_page_url']})")
+        if ref.get("open_source_page_url"):
+            links.append(f"[查看页来源]({ref['open_source_page_url']})")
+        if ref.get("open_source_table_url"):
+            links.append(f"[查看表格]({ref['open_source_table_url']})")
+        lines.append(", ".join(pieces) + (("，" + "，".join(links)) if links else ""))
+    notes = result.get("notes") or []
+    if notes:
+        lines.append("说明：" + "；".join(notes))
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Resolve local wiki citation refs into task_id/pdf_page/table_index URLs.")
+    parser.add_argument("--company", required=True, help="公司简称、股票代码或 company_id")
+    parser.add_argument("--metric", default="", help="指标名/事项名，如 商誉")
+    parser.add_argument("--period", default="", help="报告期，如 2025 或 2025-12-31")
+    parser.add_argument("--source-type", default="wiki_metrics")
+    parser.add_argument("--file", default="metrics/three_statements.json")
+    parser.add_argument("--table-index", default="", help="已有 table_index，可为逗号列表")
+    parser.add_argument("--md-line", default="", help="Markdown 行号或行号区间，如 4180-4196")
+    parser.add_argument("--pdf-page", default="", help="已有 PDF 页码")
+    parser.add_argument("--evidence-id", default="")
+    parser.add_argument("--format", choices=("json", "markdown"), default="json")
+    args = parser.parse_args(argv)
+
+    result = resolve_citation_refs(
+        args.company,
+        args.metric,
+        args.period,
+        source_type=args.source_type,
+        file_name=args.file,
+        table_text=args.table_index,
+        line_text=args.md_line,
+        page_text=args.pdf_page,
+        evidence_id=args.evidence_id,
+    )
+    if args.format == "markdown":
+        print(_format_citation_lines(result))
+    else:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0 if result.get("refs") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

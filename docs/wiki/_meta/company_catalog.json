@@ -1,0 +1,231 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-05-22T05:38:37Z",
+  "company_count": 10,
+  "companies": [
+    {
+      "company_id": "000333-美的集团",
+      "stock_code": "000333",
+      "exchange": "SZSE",
+      "company_short_name": "美的集团",
+      "company_full_name": "美的集团股份有限公司",
+      "aliases": [
+        "美的集团股份有限公司",
+        "美的集团"
+      ],
+      "company_path": "companies/000333-美的集团",
+      "primary_report_id": "2025-annual",
+      "report_count": 1,
+      "status": "ready",
+      "has_v641_metrics": true,
+      "industry": "家用电器/白色家电/冰洗",
+      "industry_sw1": "家用电器",
+      "industry_sw2": "白色家电",
+      "industry_profile": "general",
+      "industry_classification": {
+        "taxonomy": "SWHY2021",
+        "source_url": "https://syzx.sufe.edu.cn/syzx/findb/tianxiang/993.html",
+        "mapping_method": "manual_active_company_mapping",
+        "updated_at": "2026-05-10T14:01:52Z"
+      },
+      "industry_sw_version": "SWHY2021",
+      "industry_sw_source": "SUFE Tianxiang SWHY2021 code table + manual active-company mapping",
+      "industry_sw1_code": "330000",
+      "industry_sw2_code": "330100",
+      "industry_sw3_code": "330106",
+      "industry_sw3": "冰洗",
+      "has_three_statement_metrics": true,
+      "three_statement_source": "financial_data.json",
+      "three_statement_metric_count": 111
+    },
+    {
+      "company_id": "000625-长安汽车",
+      "stock_code": "000625",
+      "exchange": "SZSE",
+      "company_short_name": "长安汽车",
+      "company_full_name": "重庆长安汽车股份有限公司",
+      "aliases": [
+        "长安汽车",
+        "重庆长安汽车股份有限公司"
+      ],
+      "company_path": "companies/000625-长安汽车",
+      "primary_report_id": "2025-annual",
+      "report_count": 1,
+      "status": "ready",
+      "has_v641_metrics": false,
+      "has_three_statement_metrics": true,
+      "three_statement_source": "financial_data.json",
+      "three_statement_metric_count": 118
+    },
+    {
+      "company_id": "002594-比亚迪",
+      "stock_code": "002594",
+      "exchange": "SZSE",
+      "company_short_name": "比亚迪",
+      "company_full_name": "比亚迪股份有限公司",
+      "aliases": [
+        "比亚迪",
+        "比亚迪股份有限公司"
+      ],
+      "company_path": "companies/002594-比亚迪",
+      "primary_report_id": "2025-annual",
+      "report_count": 1,
+      "status": "ready",
+      "has_v641_metrics": false,
+      "has_three_statement_metrics": true,
+      "three_statement_source": "financial_data.json",
+      "three_statement_metric_count": 110
+    },
+    {
+      "company_id": "600104-上汽集团",
+      "stock_code": "600104",
+      "exchange": "SSE",
+      "company_short_name": "上汽集团",
+      "company_full_name": "上海汽车集团股份有限公司",
+      "aliases": [
+        "上海汽车集团股份有限公司",
+        "上汽集团"
+      ],
+      "company_path": "companies/600104-上汽集团",
+      "primary_report_id": "2025-annual",
+      "report_count": 1,
+      "status": "ready",
+      "has_v641_metrics": false,
+      "has_three_statement_metrics": true,
+      "three_statement_source": "financial_data.json",
+      "three_statement_metric_count": 123
+    },
+    {
+      "company_id": "600399-抚顺特钢",
+      "stock_code": "600399",
+      "exchange": "SSE",
+      "company_short_name": "抚顺特钢",
+      "company_full_name": "抚顺特殊钢股份有限公司",
+      "aliases": [
+        "抚顺特殊钢股份有限公司",
+        "抚顺特钢"
+      ],
+      "company_path": "companies/600399-抚顺特钢",
+      "primary_report_id": "2025-annual",
+      "report_count": 1,
+      "status": "ready",
+      "has_v641_metrics": true,
+      "industry": "钢铁/特钢Ⅱ/特钢Ⅲ",
+      "industry_sw1": "钢铁",
+      "industry_sw2": "特钢Ⅱ",
+      "industry_profile": "general",
+      "industry_classification": {
+        "taxonomy": "SWHY2021",
+        "source_url": "https://syzx.sufe.edu.cn/syzx/findb/tianxiang/993.html",
+        "mapping_method": "manual_active_company_mapping",
+        "updated_at": "2026-05-10T14:01:52Z"
+      },
+      "industry_sw_version": "SWHY2021",
+      "industry_sw_source": "SUFE Tianxiang SWHY2021 code table + manual active-company mapping",
+      "industry_sw1_code": "230000",
+      "industry_sw2_code": "230500",
+      "industry_sw3_code": "230501",
+      "industry_sw3": "特钢Ⅲ",
+      "has_three_statement_metrics": true,
+      "three_statement_source": "financial_data.json",
+      "three_statement_metric_count": 99
+    },
+    {
+      "company_id": "600418-江淮汽车",
+      "stock_code": "600418",
+      "exchange": "SSE",
+      "company_short_name": "江淮汽车",
+      "company_full_name": "江淮汽车",
+      "aliases": [
+        "江淮汽车"
+      ],
+      "company_path": "companies/600418-江淮汽车",
+      "primary_report_id": "2025-annual",
+      "report_count": 1,
+      "status": "ready",
+      "has_v641_metrics": false,
+      "has_three_statement_metrics": true,
+      "three_statement_source": "financial_data.json",
+      "three_statement_metric_count": 111
+    },
+    {
+      "company_id": "600733-北汽蓝谷",
+      "stock_code": "600733",
+      "exchange": "SSE",
+      "company_short_name": "北汽蓝谷",
+      "company_full_name": "北汽蓝谷",
+      "aliases": [
+        "北汽蓝谷"
+      ],
+      "company_path": "companies/600733-北汽蓝谷",
+      "primary_report_id": "2025-annual",
+      "report_count": 1,
+      "status": "ready",
+      "has_v641_metrics": false,
+      "has_three_statement_metrics": true,
+      "three_statement_source": "financial_data.json",
+      "three_statement_metric_count": 83
+    },
+    {
+      "company_id": "601127-赛力斯",
+      "stock_code": "601127",
+      "exchange": "SSE",
+      "company_short_name": "赛力斯",
+      "company_full_name": "赛力斯集团股份有限公司",
+      "aliases": [
+        "赛力斯",
+        "赛力斯集团股份有限公司"
+      ],
+      "company_path": "companies/601127-赛力斯",
+      "primary_report_id": "2025-annual",
+      "report_count": 1,
+      "status": "ready",
+      "has_v641_metrics": false,
+      "has_three_statement_metrics": true,
+      "three_statement_source": "financial_data.json",
+      "three_statement_metric_count": 113
+    },
+    {
+      "company_id": "601238-广汽集团",
+      "stock_code": "601238",
+      "exchange": "SSE",
+      "company_short_name": "广汽集团",
+      "company_full_name": "广州汽车集团股份有限公司",
+      "aliases": [
+        "广州汽车集团股份有限公司",
+        "广汽集团"
+      ],
+      "company_path": "companies/601238-广汽集团",
+      "primary_report_id": "2025-annual",
+      "report_count": 1,
+      "status": "ready",
+      "has_v641_metrics": false,
+      "has_three_statement_metrics": true,
+      "three_statement_source": "financial_data.json",
+      "three_statement_metric_count": 126
+    },
+    {
+      "company_id": "601633-长城汽车",
+      "stock_code": "601633",
+      "exchange": "SSE",
+      "company_short_name": "长城汽车",
+      "company_full_name": "长城汽车",
+      "aliases": [
+        "长城汽车"
+      ],
+      "company_path": "companies/601633-长城汽车",
+      "primary_report_id": "2025-annual",
+      "report_count": 1,
+      "status": "ready",
+      "has_v641_metrics": false,
+      "has_three_statement_metrics": true,
+      "three_statement_source": "financial_data.json",
+      "three_statement_metric_count": 117
+    }
+  ],
+  "scope": {
+    "mode": "active_working_set",
+    "description": "Current wiki is limited to 10 selected companies.",
+    "full_backup": "/home/maoyd/wiki_full_167_backup_20260510T075645Z"
+  }
+}

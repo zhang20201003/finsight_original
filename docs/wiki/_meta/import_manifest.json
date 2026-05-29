@@ -1,0 +1,146 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-05-10T07:58:37Z",
+  "source_results_dir": "/home/maoyd/pdf2md_web/results",
+  "task_db": "/home/maoyd/pdf2md_web/tasks.db",
+  "candidate_count": 175,
+  "active_report_count": 20,
+  "company_count": 20,
+  "selection": {
+    "duplicates": {
+      "601336-2025-annual_report": [
+        {
+          "task_id": "22ec7e69-31c4-487e-a8c9-0de4f0b43d6b",
+          "filename": "新华保险：新华保险2025年年度报告.pdf",
+          "score": 1778299682,
+          "selected": true,
+          "result_dir": "/home/maoyd/pdf2md_web/results/22ec7e69-31c4-487e-a8c9-0de4f0b43d6b"
+        },
+        {
+          "task_id": "1a8c3ca8-3b04-4556-9c7b-7fd4d9c4101f",
+          "filename": "新华保险：新华保险2025年年度报告.pdf",
+          "score": 1778215681,
+          "selected": false,
+          "result_dir": "/home/maoyd/pdf2md_web/results/1a8c3ca8-3b04-4556-9c7b-7fd4d9c4101f"
+        }
+      ],
+      "601601-2025-annual_report": [
+        {
+          "task_id": "34753f42-870d-4a02-bd7b-f402c6bc6f69",
+          "filename": "中国太保：中国太保2025年年度报告.pdf",
+          "score": 1778301491,
+          "selected": true,
+          "result_dir": "/home/maoyd/pdf2md_web/results/34753f42-870d-4a02-bd7b-f402c6bc6f69"
+        },
+        {
+          "task_id": "ece66a27-587a-4c2d-a1e9-b8d4fb1519a4",
+          "filename": "中国太保：中国太保2025年年度报告.pdf",
+          "score": 1778217292,
+          "selected": false,
+          "result_dir": "/home/maoyd/pdf2md_web/results/ece66a27-587a-4c2d-a1e9-b8d4fb1519a4"
+        }
+      ],
+      "601998-2025-annual_report": [
+        {
+          "task_id": "47f769d4-c525-4138-92b7-b25836700479",
+          "filename": "中信银行：中信银行股份有限公司2025年年度报告.pdf",
+          "score": 1778269854,
+          "selected": true,
+          "result_dir": "/home/maoyd/pdf2md_web/results/47f769d4-c525-4138-92b7-b25836700479"
+        },
+        {
+          "task_id": "f7ee451f-8651-4e65-8ea0-078730542d95",
+          "filename": "中信银行：中信银行股份有限公司2025年年度报告.pdf",
+          "score": 1778219109,
+          "selected": false,
+          "result_dir": "/home/maoyd/pdf2md_web/results/f7ee451f-8651-4e65-8ea0-078730542d95"
+        }
+      ],
+      "688981-2025-annual_report": [
+        {
+          "task_id": "5ca20214-360c-4849-a455-eabc65ea2c90",
+          "filename": "中芯国际：中芯国际2025年年度报告.pdf",
+          "score": 1778291687,
+          "selected": true,
+          "result_dir": "/home/maoyd/pdf2md_web/results/5ca20214-360c-4849-a455-eabc65ea2c90"
+        },
+        {
+          "task_id": "7b8d28e6-8db0-4dae-9a69-2d004d3457af",
+          "filename": "中芯国际：中芯国际2025年年度报告.pdf",
+          "score": 1778217493,
+          "selected": false,
+          "result_dir": "/home/maoyd/pdf2md_web/results/7b8d28e6-8db0-4dae-9a69-2d004d3457af"
+        }
+      ],
+      "002594-2025-annual_report": [
+        {
+          "task_id": "b03b5bb7-fe4d-4e5d-bb98-9ccfda2612e7",
+          "filename": "比亚迪：2025年年度报告.pdf",
+          "score": 1778302062,
+          "selected": true,
+          "result_dir": "/home/maoyd/pdf2md_web/results/b03b5bb7-fe4d-4e5d-bb98-9ccfda2612e7"
+        },
+        {
+          "task_id": "b383d0f0-5690-428e-b051-4779c2cd5132",
+          "filename": "比亚迪：2025年年度报告.pdf",
+          "score": 1778221636,
+          "selected": false,
+          "result_dir": "/home/maoyd/pdf2md_web/results/b383d0f0-5690-428e-b051-4779c2cd5132"
+        }
+      ]
+    },
+    "skipped": [],
+    "temporarily_excluded_new_companies": [
+      "000877-天山股份",
+      "002466-天齐锂业",
+      "600419-天润乳业"
+    ],
+    "active_working_set_companies": [
+      "000333-美的集团",
+      "600702-舍得酒业",
+      "002252-上海莱士",
+      "601727-上海电气",
+      "600486-扬农化工",
+      "000063-中兴通讯",
+      "300620-光库科技",
+      "000156-华数传媒",
+      "600580-卧龙电驱",
+      "601336-新华保险",
+      "600690-海尔智家",
+      "688981-中芯国际",
+      "600399-抚顺特钢",
+      "002117-东港股份",
+      "600101-明星电力",
+      "601528-瑞丰银行",
+      "002660-茂硕电源",
+      "600269-赣粤高速",
+      "601398-工商银行",
+      "600176-中国巨石"
+    ],
+    "full_company_count_before_working_set_filter": 167
+  },
+  "file_policy": {
+    "copied": [
+      "result_complete.md",
+      "document_full.json",
+      "referenced/high_value images"
+    ],
+    "derived": [
+      "company.json",
+      "report.json",
+      "metrics",
+      "evidence",
+      "catalogs"
+    ],
+    "referenced_only": [
+      "uploads pdf",
+      "pdf_pages"
+    ],
+    "sync_policy": "Current active wiki is a 20-company working set; full 167-company wiki is backed up separately."
+  },
+  "scope": {
+    "mode": "active_working_set",
+    "description": "Current wiki is limited to 20 selected companies for Hermes and Obsidian performance.",
+    "full_backup": "/home/maoyd/wiki_full_167_backup_20260510T075645Z"
+  }
+}

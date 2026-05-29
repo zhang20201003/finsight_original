@@ -1,0 +1,44 @@
+#!/bin/bash
+# FinSight_legal 启动器
+# 用法: hermes --profile finsight_legal
+# 或: ./FinSight_legal <command>
+
+set -e
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+if [ -f "$SCRIPT_DIR/.env" ]; then
+    set -a
+    source "$SCRIPT_DIR/.env"
+    set +a
+fi
+
+if [ $# -eq 0 ]; then
+    echo "FinSight_legal - 法务问答助手"
+    echo "==================================="
+    echo ""
+    echo "Milvus: ${MILVUS_HOST:-127.0.0.1}:${MILVUS_PORT:-19530}"
+    echo "Attu: ${MILVUS_ATTU_URL:-http://127.0.0.1:3000}"
+    echo "Collection: ${LEGAL_MILVUS_COLLECTION:-ic_legal_scanner}"
+    echo ""
+    echo "可用命令:"
+    echo "  ./FinSight_legal status"
+    echo "  ./FinSight_legal collections"
+    echo "  ./FinSight_legal schema"
+    echo "  ./FinSight_legal sample --limit 3"
+    echo "  ./FinSight_legal search \"公司法 独立董事 任期\" --top-k 8"
+    echo "  ./FinSight_legal hybrid_search \"上市公司关联交易披露要求\" --top-k 8"
+    echo "  ./FinSight_legal benchmark --max-cases 4"
+    echo "  ./FinSight_legal save_opinion 000333-美的集团 /path/to/opinion.html"
+    echo ""
+    echo "或使用: hermes --profile finsight_legal"
+    exit 0
+fi
+
+if [ "$1" = "save_opinion" ]; then
+    shift
+    python3 "$SCRIPT_DIR/scripts/save_legal_opinion.py" "$@"
+    exit $?
+fi
+
+python3 "$SCRIPT_DIR/scripts/legal_milvus_cli.py" "$@"
