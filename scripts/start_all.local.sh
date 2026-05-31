@@ -8,8 +8,8 @@ set -euo pipefail
 WIKI_ROOT="${WIKI_ROOT:-/home/maoyd/wiki}"
 export WIKI_ROOT
 
-BACKEND_DIR="/home/maoyd/douge_ai_agent/backend"
-FRONT_DIR="/home/maoyd/douge_ai_agent/finall_all_front_0516/front"
+BACKEND_DIR="/home/maoyd/finsight/backend"
+FRONT_DIR="/home/maoyd/finsight/finall_all_front_0516/front"
 REPORT_FINDER_DIR="/home/maoyd/report-finder-service"
 BACKEND_PORT=10081
 FRONTEND_PORT=5173

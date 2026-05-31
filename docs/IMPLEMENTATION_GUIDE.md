@@ -1,6 +1,6 @@
 # PDF 解析前端 - "优先复核表"修改实施方案
 
-**目标**: 将 douge_ai_agent 的"优先复核表"显示逻辑与 pdf2md_web 对齐  
+**目标**: 将 FinSight 的"优先复核表"显示逻辑与 pdf2md_web 对齐  
 **文件**: `finall_all_front_0516/front/src/pages/PdfParsing.tsx`  
 **方案**: 推荐使用**方案 A（新增函数）**或**方案 B（复用现有函数）**
 
@@ -148,7 +148,7 @@ function suspectTableMeta(item: any, prefix: string = ''): string {
 **与 pdf2md_web 的对应关系**：
 ```
 pdf2md_web:  打开表 73 / 行 1790 / PDF 89页 · 空单元格偏多
-douge_ai:    表 73 / 行 1790 / PDF 89页 · 空单元格偏多
+FinSight:    表 73 / 行 1790 / PDF 89页 · 空单元格偏多
 差异:        前缀不同，但信息完全一致 ✅
 ```
 
@@ -360,7 +360,7 @@ const line = item.line ? ` / 行 ${item.line}` : ''  // 缺少时不显示
 
 **A**: 对比以下两个项目的输出：
 - 打开 `pdf2md_web` → 查看"优先复核表"显示格式
-- 打开 `douge_ai_agent` → 修改后的显示格式应该一致（除前缀可能有差异）
+- 打开 `FinSight` → 修改后的显示格式应该一致（除前缀可能有差异）
 
 ---
 

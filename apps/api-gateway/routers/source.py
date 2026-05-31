@@ -65,6 +65,23 @@ async def _request_pdf2md(
         ) from exc
 
 
+async def _source_page_data(task_id: str, page_number: int) -> dict[str, Any] | None:
+    try:
+        async with httpx.AsyncClient(timeout=PDF2MD_PROXY_TIMEOUT) as client:
+            response = await client.get(f"{PDF2MD_API_BASE}/api/source/{task_id}/page/{page_number}")
+    except httpx.RequestError:
+        return None
+    if response.status_code >= 400:
+        return None
+    try:
+        data = response.json()
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    return data
+
+
 async def _proxy_pdf2md(
     request: Request,
     upstream_path: str,
@@ -115,6 +132,10 @@ def _html_shell(*, title: str, body: str) -> str:
     .actions {{ display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }}
     .btn {{ display: inline-flex; align-items: center; min-height: 38px; padding: 0 14px; border-radius: 10px; background: #0052ff; color: #fff; text-decoration: none; font-weight: 700; font-size: 14px; }}
     .btn.secondary {{ background: #eef4ff; color: #0f3ea8; }}
+    .btn.disabled {{ pointer-events: none; background: #e2e8f0; color: #94a3b8; }}
+    .page-nav {{ align-items: center; margin-top: 16px; }}
+    .page-nav .btn {{ min-height: 44px; }}
+    .page-indicator {{ display: inline-flex; min-height: 44px; align-items: center; padding: 0 12px; border-radius: 10px; background: #f8fafc; color: #475569; font-size: 13px; font-weight: 800; }}
     .meta {{ display: grid; grid-template-columns: repeat(auto-fit,minmax(170px,1fr)); gap: 10px; margin: 16px 0 0; }}
     .meta div {{ border: 1px solid #e2e8f0; background: #f8fafc; border-radius: 12px; padding: 10px 12px; }}
     .meta span {{ display: block; color: #64748b; font-size: 12px; }}
@@ -133,6 +154,14 @@ def _html_shell(*, title: str, body: str) -> str:
     .excerpt td:first-child {{ width: 88px; color: #64748b; font-variant-numeric: tabular-nums; }}
     .excerpt code {{ white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }}
     .excerpt tr.focus td {{ background: #fff7ed; }}
+    .pdf-page-frame {{ overflow: auto; background: #0f172a; border-radius: 14px; padding: 12px; text-align: center; touch-action: pan-x pan-y; }}
+    .pdf-page-image {{ display: block; width: 100%; max-width: 980px; height: auto; margin: 0 auto; border-radius: 8px; background: #fff; box-shadow: 0 14px 34px rgba(15,23,42,.24); }}
+    @media (max-width: 640px) {{
+      .wrap {{ padding: 14px 10px 28px; }}
+      .header, .panel {{ border-radius: 14px; padding: 14px; }}
+      .btn {{ min-height: 44px; }}
+      .pdf-page-frame {{ margin-inline: -4px; padding: 8px; }}
+    }}
   </style>
 </head>
 <body>
@@ -215,6 +244,44 @@ def _html_page(data: dict[str, Any], *, task_id: str, table_index: int) -> str:
     return _html_shell(title=f"表格来源 {table_index}", body=body)
 
 
+def _infer_total_pages(data: dict[str, Any]) -> int | None:
+    for key in ("page_count", "total_pages", "pdf_page_count"):
+        value = data.get(key)
+        if isinstance(value, int) and value > 0:
+            return value
+    for block in data.get("blocks") or []:
+        text = str(block.get("text") or "")
+        match = re.search(r"\b\d+\s*/\s*(\d+)\b", text)
+        if match:
+            total = int(match.group(1))
+            if total > 0:
+                return total
+    return None
+
+
+def _page_nav_html(task_id: str, page_number: int, *, mode: str, total_pages: int | None = None) -> str:
+    def page_url(target_page: int) -> str:
+        if mode == "source":
+            return _public_url(f"/api/source/{task_id}/page/{target_page}")
+        return _public_url(f"/api/pdf_page/{task_id}/{target_page}")
+
+    def nav_button(label: str, target_page: int | None) -> str:
+        if target_page is None:
+            return f"<span class='btn secondary disabled' aria-disabled='true'>{html.escape(label)}</span>"
+        return f"<a class='btn secondary' href='{page_url(target_page)}'>{html.escape(label)}</a>"
+
+    prev_page = page_number - 1 if page_number > 1 else None
+    next_page = page_number + 1 if total_pages is None or page_number < total_pages else None
+    state = f"{page_number} / {total_pages}" if total_pages else f"第 {page_number} 页"
+    return (
+        "<div class='actions page-nav' aria-label='页面翻页'>"
+        f"{nav_button('上一页', prev_page)}"
+        f"<span class='page-indicator'>{html.escape(state)}</span>"
+        f"{nav_button('下一页', next_page)}"
+        "</div>"
+    )
+
+
 def _source_page_html(data: dict[str, Any], *, task_id: str, page_number: int) -> str:
     def esc(value: Any) -> str:
         return html.escape("" if value is None else str(value))
@@ -223,6 +290,8 @@ def _source_page_html(data: dict[str, Any], *, task_id: str, page_number: int) -
     page_tables = data.get("page_tables") or []
     json_link = _public_url(f"/api/source/{task_id}/page/{page_number}?format=json")
     pdf_link = _public_url(f"/api/pdf_page/{task_id}/{page_number}")
+    total_pages = _infer_total_pages(data)
+    page_nav = _page_nav_html(task_id, page_number, mode="source", total_pages=total_pages)
 
     meta_items = [
         ("task_id", task_id),
@@ -266,6 +335,7 @@ def _source_page_html(data: dict[str, Any], *, task_id: str, page_number: int) -
     <section class="header">
       <h1>PDF 第 {esc(data.get("page_number") or page_number)} 页来源</h1>
       <div class="sub">该页面展示解析后的文本块和表格块；原始 PDF 页可用按钮打开核对。</div>
+      {page_nav}
       <div class="actions">
         <a class="btn" href="{pdf_link}" target="_blank">打开 PDF 第 {esc(page_number)} 页</a>
         <a class="btn secondary" href="{json_link}" target="_blank">查看 JSON</a>
@@ -278,6 +348,40 @@ def _source_page_html(data: dict[str, Any], *, task_id: str, page_number: int) -
       {"".join(rendered_blocks) or "<p>未返回页面内容。</p>"}
     </section>"""
     return _html_shell(title=f"PDF 第 {page_number} 页来源", body=body)
+
+
+def _pdf_page_view_html(*, task_id: str, page_number: int, total_pages: int | None = None) -> str:
+    def esc(value: Any) -> str:
+        return html.escape("" if value is None else str(value))
+
+    raw_link = _public_url(f"/api/pdf_page/{task_id}/{page_number}?format=image")
+    source_page_link = _public_url(f"/api/source/{task_id}/page/{page_number}")
+    page_nav = _page_nav_html(task_id, page_number, mode="pdf", total_pages=total_pages)
+
+    meta_items = [
+        ("task_id", task_id),
+        ("PDF 页码", page_number),
+        ("查看方式", "页面查看模式"),
+    ]
+    meta_html = "".join(f"<div><span>{esc(label)}</span><strong>{esc(value)}</strong></div>" for label, value in meta_items)
+
+    body = f"""
+    <section class="header">
+      <h1>PDF 第 {esc(page_number)} 页</h1>
+      <div class="sub">下方直接展示原始 PDF 页面，也可继续打开原图或查看解析来源。</div>
+      {page_nav}
+      <div class="actions">
+        <a class="btn" href="{raw_link}" target="_blank" rel="noopener noreferrer">打开原图</a>
+        <a class="btn secondary" href="{source_page_link}" target="_blank" rel="noopener noreferrer">查看页来源</a>
+      </div>
+      <div class="meta">{meta_html}</div>
+    </section>
+    <section class="panel">
+      <div class="pdf-page-frame">
+        <img class="pdf-page-image" src="{raw_link}" alt="PDF 第 {esc(page_number)} 页" />
+      </div>
+    </section>"""
+    return _html_shell(title=f"PDF 第 {page_number} 页", body=body)
 
 
 @router.get("/source/{task_id}/table/{table_index}")
@@ -315,6 +419,18 @@ async def get_source_page(request: Request, task_id: str, page_number: int):
 @router.get("/pdf_page/{task_id}/{page_number}")
 @router.head("/pdf_page/{task_id}/{page_number}", include_in_schema=False)
 async def get_pdf_page(request: Request, task_id: str, page_number: int):
+    raw_format = (request.query_params.get("format") or "").lower()
+    if (
+        request.method != "HEAD"
+        and raw_format not in {"image", "raw", "png"}
+        and _wants_html(request)
+    ):
+        source_data = await _source_page_data(task_id, page_number)
+        total_pages = _infer_total_pages(source_data) if source_data else None
+        return Response(
+            content=_pdf_page_view_html(task_id=task_id, page_number=page_number, total_pages=total_pages),
+            media_type="text/html; charset=utf-8",
+        )
     return await _proxy_pdf2md(request, f"/api/pdf_page/{task_id}/{page_number}")
 
 

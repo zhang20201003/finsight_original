@@ -120,18 +120,30 @@ const CSS = `
 .pdf-source-line span{color:#64748b;text-align:right;user-select:none}
 .pdf-source-line code{white-space:pre-wrap;word-break:break-word}
 .pdf-workbench{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(480px,.95fr);gap:16px;align-items:start}
-.pdf-source-pane{border-top:none;padding-top:0;margin-top:0;display:flex;flex-direction:column;min-width:0}
+.pdf-source-pane{border-top:none;padding-top:0;margin-top:0;display:flex;flex-direction:column;min-width:0;max-width:100%;overflow:hidden}
 .pdf-source-pane-head{display:flex;flex-direction:column;justify-content:flex-start;gap:6px;min-height:50px;margin-bottom:8px}
 .pdf-source-pane-head h4{margin:0}
 .pdf-reading-topline{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .pdf-reading-mode-switch{display:inline-flex;align-items:center;gap:6px}
 .pdf-reading-mode-btn{border:1px solid #e2e8f0;background:#fff;color:#1e293b;border-radius:999px;padding:5px 10px;font:inherit;font-size:.78rem;cursor:pointer}
 .pdf-reading-mode-btn.active,.pdf-reading-mode-btn:hover{border-color:#2563eb;background:#eff6ff;color:#2563eb}
-.pdf-reading-body{height:min(640px,calc(100dvh - 220px));max-height:640px;overflow:auto;border:1px solid #e2e8f0;border-radius:8px;background:#fff;scrollbar-gutter:stable both-edges}
-.pdf-table-wrap{max-height:620px;overflow:auto;border:1px solid #e2e8f0;border-radius:8px;background:#fff;scrollbar-gutter:stable both-edges}
+.pdf-reading-body{width:100%;max-width:100%;min-width:0;height:min(640px,calc(100dvh - 220px));max-height:640px;overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;border:1px solid #e2e8f0;border-radius:8px;background:#fff;scrollbar-gutter:stable both-edges}
+.pdf-table-wrap{width:100%;max-width:100%;min-width:0;max-height:620px;overflow-x:scroll;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;border:1px solid #e2e8f0;border-radius:8px;background:#fff;scrollbar-gutter:stable both-edges;scrollbar-width:auto;scrollbar-color:#2563eb #e2e8f0}
 .pdf-source-pane .pdf-table-wrap{height:min(640px,calc(100dvh - 220px));max-height:640px}
-.pdf-table-wrap table{border-collapse:collapse;width:max-content;min-width:100%;font-size:.86rem;line-height:1.45}
-.pdf-table-wrap th,.pdf-table-wrap td{border:1px solid #cbd5e1;padding:7px 9px;vertical-align:top;background:#fff}
+.pdf-table-wrap table{border-collapse:collapse;table-layout:auto;width:max-content;min-width:max(100%,1080px);font-size:.86rem;line-height:1.45}
+.pdf-table-wrap th,.pdf-table-wrap td{min-width:96px;border:1px solid #cbd5e1;padding:7px 9px;vertical-align:top;background:#fff}
+.pdf-table-x-scrollbar{display:flex;align-items:center;width:100%;height:34px;margin:0 0 8px;border:1px solid #bfdbfe;border-radius:999px;background:#eff6ff;padding:0 10px;box-shadow:inset 0 0 0 1px rgba(191,219,254,.7),0 6px 14px rgba(37,99,235,.08);cursor:pointer;touch-action:none}
+.pdf-table-x-scrollbar.is-hidden{display:none}
+.pdf-table-x-scrollbar-track{position:relative;width:100%;height:12px;border-radius:999px;background:#dbeafe;box-shadow:inset 0 0 0 1px #bfdbfe}
+.pdf-table-x-scrollbar-thumb{position:absolute;left:0;top:50%;height:22px;min-width:54px;transform:translateY(-50%);border-radius:999px;background:linear-gradient(90deg,#2563eb,#60a5fa);box-shadow:0 4px 10px rgba(37,99,235,.28);cursor:grab}
+.pdf-table-x-scrollbar-thumb:hover{background:linear-gradient(90deg,#1d4ed8,#3b82f6)}
+.pdf-table-x-scrollbar-thumb.is-dragging{cursor:grabbing}
+.pdf-table-x-dragging,.pdf-table-x-dragging *{cursor:grabbing!important;user-select:none!important}
+.pdf-table-wrap::-webkit-scrollbar{width:14px;height:14px}
+.pdf-table-wrap::-webkit-scrollbar-track{background:#e2e8f0;border-radius:999px;box-shadow:inset 0 0 0 1px #cbd5e1}
+.pdf-table-wrap::-webkit-scrollbar-thumb{border:3px solid #e2e8f0;border-radius:999px;background:linear-gradient(90deg,#2563eb,#60a5fa)}
+.pdf-table-wrap::-webkit-scrollbar-thumb:hover{background:linear-gradient(90deg,#1d4ed8,#3b82f6)}
+.pdf-table-wrap::-webkit-scrollbar-corner{background:#e2e8f0}
 .pdf-table-wrap tr:first-child td,.pdf-table-wrap th{background:#f1f5f9;font-weight:700;color:#0f172a;position:sticky;top:0;z-index:1}
 .pdf-table-wrap td:first-child,.pdf-table-wrap th:first-child{position:sticky;left:0;z-index:2;background:#f8fafc;font-weight:600;min-width:160px}
 .pdf-table-wrap tr:first-child td:first-child,.pdf-table-wrap th:first-child{z-index:3;background:#e2e8f0}
@@ -188,22 +200,22 @@ const CSS = `
 .pdf-task-delete:hover{background:#ffe4e6}
 .pdf-task-action{border:1px solid #cbd5e1;background:#fff;color:#334155;border-radius:999px;padding:5px 10px;font-size:.78rem;cursor:pointer}
 .pdf-task-action:hover{background:#f1f5f9}
-.pdf-page-reading-view{padding:12px;display:grid;gap:10px}
+.pdf-page-reading-view{padding:12px;display:grid;gap:10px;min-width:0;max-width:100%}
 .pdf-page-reading-summary{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;border:1px solid #e2e8f0;border-radius:8px;background:#f8fafc}
 .pdf-page-reading-summary strong{display:block;color:#2563eb;font-size:1rem}
 .pdf-page-reading-summary span{display:block;color:#64748b;font-size:.8rem;margin-top:2px}
-.pdf-page-block{border:1px solid #e2e8f0;border-radius:8px;background:#fff;padding:10px 12px}
+.pdf-page-block{min-width:0;max-width:100%;overflow:hidden;border:1px solid #e2e8f0;border-radius:8px;background:#fff;padding:10px 12px}
 .pdf-page-block.focus-table{border-color:#93c5fd;box-shadow:0 0 0 2px rgba(37,99,235,.08)}
 .pdf-page-block-muted{background:#f8fafc}
-.pdf-page-block-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:8px}
+.pdf-page-block-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;min-width:0;margin-bottom:8px}
 .pdf-page-block-type{display:inline-block;font-size:.78rem;font-weight:700;color:#2563eb}
 .pdf-page-block-meta{display:block;margin-top:2px;color:#64748b;font-size:.76rem}
-.pdf-page-block-tag-row{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+.pdf-page-block-tag-row{display:flex;flex-wrap:wrap;gap:6px;min-width:0;margin-bottom:8px}
 .pdf-page-block-tag{display:inline-flex;align-items:center;border-radius:999px;padding:3px 8px;background:#eff6ff;border:1px solid #bfdbfe;color:#1e40af;font-size:.76rem}
 .pdf-page-block-text{white-space:pre-wrap;word-break:break-word;font-size:.88rem;line-height:1.6}
 .pdf-page-block-heading{font-weight:700;color:#0f172a}
 .pdf-page-block-list{margin:0;padding-left:20px;font-size:.88rem;line-height:1.6}
-.pdf-page-table-wrap{height:auto!important;max-height:420px!important}
+.pdf-page-table-wrap{display:block;box-sizing:border-box;width:100%;max-width:100%;min-width:0;height:auto!important;max-height:420px!important;overflow-x:scroll!important;overflow-y:auto!important;overscroll-behavior:contain}
 @media(max-width:1200px){.pdf-workbench{grid-template-columns:1fr}}
 @media(min-width:1024px) and (max-width:1439px),(min-width:1024px) and (max-height:820px){.pdf-drop-zone{padding:28px 20px}.pdf-source-choice{padding:14px}.pdf-download-list{max-height:230px}.pdf-reading-body,.pdf-source-pane .pdf-table-wrap,.pdf-page-viewer{height:min(560px,calc(100dvh - 190px));max-height:560px}.pdf-md-preview{max-height:380px}.pdf-log{max-height:180px}}
 @media(max-width:720px){
@@ -1019,6 +1031,153 @@ export default function PdfParsing() {
       cell.addEventListener('blur',syncEditable)
     })
   }
+
+  useEffect(() => {
+    if(!sourceVisible) return
+    const root = document.querySelector('.secondary-page')
+    if(!root) return
+
+    const cleanups: Array<() => void> = []
+    const wraps = Array.from(root.querySelectorAll<HTMLElement>('.pdf-table-wrap'))
+      .filter((wrap) => !wrap.closest('.pdf-table-x-scrollbar'))
+
+    wraps.forEach((wrap) => {
+      const proxy = document.createElement('div')
+      proxy.className = 'pdf-table-x-scrollbar'
+      proxy.setAttribute('aria-label', '横向拖动表格')
+      proxy.setAttribute('role', 'scrollbar')
+      proxy.tabIndex = 0
+
+      const track = document.createElement('div')
+      track.className = 'pdf-table-x-scrollbar-track'
+      const thumb = document.createElement('div')
+      thumb.className = 'pdf-table-x-scrollbar-thumb'
+      track.appendChild(thumb)
+      proxy.appendChild(track)
+      wrap.before(proxy)
+
+      let syncing = false
+      let thumbWidth = 54
+      const updateProxy = () => {
+        const canScroll = wrap.scrollWidth > wrap.clientWidth + 2
+        proxy.classList.toggle('is-hidden', !canScroll)
+        const trackWidth = track.clientWidth
+        const maxScroll = Math.max(0, wrap.scrollWidth - wrap.clientWidth)
+        thumbWidth = Math.max(54, Math.round((wrap.clientWidth / Math.max(wrap.scrollWidth, 1)) * trackWidth))
+        const maxThumbLeft = Math.max(0, trackWidth - thumbWidth)
+        const thumbLeft = maxScroll > 0 ? Math.round((wrap.scrollLeft / maxScroll) * maxThumbLeft) : 0
+        thumb.style.width = `${Math.min(thumbWidth, trackWidth)}px`
+        thumb.style.left = `${thumbLeft}px`
+        proxy.setAttribute('aria-valuemin', '0')
+        proxy.setAttribute('aria-valuemax', String(Math.round(maxScroll)))
+        proxy.setAttribute('aria-valuenow', String(Math.round(wrap.scrollLeft)))
+      }
+
+      const onWrapScroll = () => {
+        if(syncing) return
+        syncing = true
+        updateProxy()
+        syncing = false
+      }
+      const scrollFromClientX = (clientX: number, centerThumb = false) => {
+        const trackRect = track.getBoundingClientRect()
+        const maxScroll = Math.max(0, wrap.scrollWidth - wrap.clientWidth)
+        const maxThumbLeft = Math.max(1, trackRect.width - thumbWidth)
+        const thumbOffset = centerThumb ? thumbWidth / 2 : 0
+        const ratio = Math.min(1, Math.max(0, (clientX - trackRect.left - thumbOffset) / maxThumbLeft))
+        wrap.scrollLeft = ratio * maxScroll
+        updateProxy()
+      }
+
+      let dragStartX = 0
+      let dragStartScroll = 0
+      let dragPointerId: number | null = null
+      const onThumbPointerDown = (event: PointerEvent) => {
+        event.preventDefault()
+        event.stopPropagation()
+        dragStartX = event.clientX
+        dragStartScroll = wrap.scrollLeft
+        dragPointerId = event.pointerId
+        thumb.classList.add('is-dragging')
+        document.body.classList.add('pdf-table-x-dragging')
+        try { thumb.setPointerCapture(event.pointerId) } catch {}
+        document.addEventListener('pointermove', onThumbPointerMove, true)
+        document.addEventListener('pointerup', stopThumbDrag, true)
+        document.addEventListener('pointercancel', stopThumbDrag, true)
+      }
+      const onThumbPointerMove = (event: PointerEvent) => {
+        if(dragPointerId !== event.pointerId || !thumb.classList.contains('is-dragging')) return
+        event.preventDefault()
+        const trackWidth = track.clientWidth
+        const maxScroll = Math.max(0, wrap.scrollWidth - wrap.clientWidth)
+        const maxThumbLeft = Math.max(1, trackWidth - thumbWidth)
+        const delta = event.clientX - dragStartX
+        wrap.scrollLeft = dragStartScroll + delta * (maxScroll / maxThumbLeft)
+        updateProxy()
+      }
+      const stopThumbDrag = (event: PointerEvent) => {
+        if(dragPointerId !== event.pointerId) return
+        try { if(thumb.hasPointerCapture(event.pointerId)) thumb.releasePointerCapture(event.pointerId) } catch {}
+        dragPointerId = null
+        thumb.classList.remove('is-dragging')
+        document.body.classList.remove('pdf-table-x-dragging')
+        document.removeEventListener('pointermove', onThumbPointerMove, true)
+        document.removeEventListener('pointerup', stopThumbDrag, true)
+        document.removeEventListener('pointercancel', stopThumbDrag, true)
+      }
+      const onTrackPointerDown = (event: PointerEvent) => {
+        if(event.target === thumb) return
+        event.preventDefault()
+        scrollFromClientX(event.clientX, true)
+      }
+      const onProxyKeyDown = (event: KeyboardEvent) => {
+        const step = event.shiftKey ? wrap.clientWidth * 0.75 : 80
+        if(event.key === 'ArrowLeft') {
+          event.preventDefault()
+          wrap.scrollLeft -= step
+        } else if(event.key === 'ArrowRight') {
+          event.preventDefault()
+          wrap.scrollLeft += step
+        } else if(event.key === 'Home') {
+          event.preventDefault()
+          wrap.scrollLeft = 0
+        } else if(event.key === 'End') {
+          event.preventDefault()
+          wrap.scrollLeft = wrap.scrollWidth
+        }
+        updateProxy()
+      }
+
+      wrap.addEventListener('scroll', onWrapScroll, { passive: true })
+      track.addEventListener('pointerdown', onTrackPointerDown)
+      thumb.addEventListener('pointerdown', onThumbPointerDown)
+      proxy.addEventListener('keydown', onProxyKeyDown)
+      window.addEventListener('resize', updateProxy)
+
+      const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateProxy) : null
+      observer?.observe(wrap)
+      const table = wrap.querySelector('table')
+      if(table) observer?.observe(table)
+
+      const raf = window.requestAnimationFrame(updateProxy)
+      cleanups.push(() => {
+        window.cancelAnimationFrame(raf)
+        observer?.disconnect()
+        window.removeEventListener('resize', updateProxy)
+        wrap.removeEventListener('scroll', onWrapScroll)
+        track.removeEventListener('pointerdown', onTrackPointerDown)
+        thumb.removeEventListener('pointerdown', onThumbPointerDown)
+        document.removeEventListener('pointermove', onThumbPointerMove, true)
+        document.removeEventListener('pointerup', stopThumbDrag, true)
+        document.removeEventListener('pointercancel', stopThumbDrag, true)
+        proxy.removeEventListener('keydown', onProxyKeyDown)
+        document.body.classList.remove('pdf-table-x-dragging')
+        proxy.remove()
+      })
+    })
+
+    return () => cleanups.forEach((cleanup) => cleanup())
+  }, [sourceVisible, srcTable, readingMode, readingHtml, pdfCurPage, pdfZoom])
 
   function selectCell(cell:HTMLTableCellElement) {
     if(!srcCtx.current) return

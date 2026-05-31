@@ -1,7 +1,7 @@
 # PDF 解析前端 UI 一致性问题 - 深度检查与修改建议
 
 **检查日期**: 2026-05-18  
-**检查范围**: `douge_ai_agent` 与 `pdf2md_web` 的"优先复核表"功能对比  
+**检查范围**: `FinSight` 与 `pdf2md_web` 的"优先复核表"功能对比  
 **问题等级**: 🔴 **数据口径不一致** - 需要优先修复
 
 ---
@@ -12,7 +12,7 @@
 
 | 项目 | 显示格式 | 包含信息 | 完整度 |
 |------|--------|--------|--------|
-| **douge_ai_agent** | `表 73 · 空单元格偏多` | 表号、理由 | ❌ 不完整 |
+| **FinSight** | `表 73 · 空单元格偏多` | 表号、理由 | ❌ 不完整 |
 | **pdf2md_web** | `打开表 73 / 行 1790 / PDF 89页 · 空单元格偏多` | 表号、行号、页码、理由 | ✅ 完整 |
 
 ---
@@ -48,7 +48,7 @@
 
 ### 问题 1.2：代码层面的实现对比
 
-#### douge_ai_agent 源码位置
+#### FinSight 源码位置
 **文件**: `finall_all_front_0516/front/src/pages/PdfParsing.tsx`  
 **行号**: 841-842  
 **代码**:
@@ -136,7 +136,7 @@ suspicious.map((item) => {
 
 #### suspectReasons / formatSuspectReasons（两项目实现一致）
 
-**douge_ai_agent** (第251-253行):
+**FinSight** (第251-253行):
 ```typescript
 function suspectReasons(reasons: string[]): string {
   const m: Record<string,string> = {
@@ -174,7 +174,7 @@ function formatSuspectReasons(reasons) {
 
 ### 已有但未充分利用的函数
 
-#### douge_ai_agent 中的 candidateMeta 函数（第245-250行）
+#### FinSight 中的 candidateMeta 函数（第245-250行）
 
 ```typescript
 function candidateMeta(item: any): string {
@@ -339,7 +339,7 @@ function suspectTableMeta(item: any, prefix: string = ''): string {
 
 ## 🎯 第五部分：跨项目一致性检查清单
 
-| 检查项 | douge_ai_agent | pdf2md_web | 状态 |
+| 检查项 | FinSight | pdf2md_web | 状态 |
 |--------|----------------|-----------|------|
 | 表号显示 | ✅ 是 | ✅ 是 | ✅ 一致 |
 | 行号显示 | ❌ 否 | ✅ 是 | ❌ **不一致** |

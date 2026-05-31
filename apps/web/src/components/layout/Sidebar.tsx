@@ -15,14 +15,22 @@ const bottomItems = [
   { to: '/settings', icon: Settings, label: '设置' },
   { to: '/help', icon: HelpCircle, label: '帮助' },
 ]
+const assistantItem = { to: '/chat', icon: MessageCircle, label: '问答助手' }
 
 interface SidebarProps { collapsed: boolean; mobileOpen?: boolean; onToggle: () => void; onCloseMobile?: () => void }
+type SidebarItem = { to: string; icon: typeof LayoutDashboard; label: string }
+type SidebarLinkVariant = 'nav' | 'assistant' | 'utility'
 
 export default function Sidebar({ collapsed, mobileOpen = false, onToggle, onCloseMobile }: SidebarProps) {
-  const renderLink = (item: { to: string; icon: typeof LayoutDashboard; label: string }, compact: boolean) => {
+  const renderLink = (item: SidebarItem, compact: boolean, variant: SidebarLinkVariant = 'nav') => {
+    const sizeClass = variant === 'nav'
+      ? 'min-h-12 rounded-[14px] px-3.5 py-3 text-base'
+      : variant === 'assistant'
+        ? 'min-h-11 rounded-[13px] px-3 py-2.5 text-sm'
+        : 'min-h-11 rounded-[12px] px-3 py-2 text-sm'
     const link = (
       <NavLink key={item.to} to={item.to} onClick={onCloseMobile} className={({ isActive }) =>
-        `group flex min-h-12 items-center gap-3 rounded-[14px] px-3.5 py-3 text-base font-semibold transition-all duration-200 ${
+        `group flex items-center gap-3 font-semibold transition-all duration-200 ${sizeClass} ${
           isActive ? 'bg-slate-950 text-white shadow-[0_10px_24px_rgba(15,23,42,0.12)]' : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-950'
         } ${compact ? 'justify-center px-0' : ''}`
       }>
@@ -53,9 +61,11 @@ export default function Sidebar({ collapsed, mobileOpen = false, onToggle, onClo
             </div>
           </div>
         )}
-        <div className="space-y-1 border-t border-border px-3 py-4">{bottomItems.map((item) => renderLink(item, collapsed))}</div>
-        <div className="border-t border-border px-3 py-4">
-          {renderLink({ to: '/chat', icon: MessageCircle, label: '问答助手' }, collapsed)}
+        <div className="border-t border-border px-3 py-2.5">
+          {renderLink(assistantItem, collapsed, 'assistant')}
+        </div>
+        <div className={`border-t border-border px-3 py-2.5 ${collapsed ? 'space-y-1' : 'grid grid-cols-2 gap-2'}`}>
+          {bottomItems.map((item) => renderLink(item, collapsed, 'utility'))}
         </div>
         <button onClick={onToggle} className="hidden h-12 items-center justify-center border-t border-border text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-950 lg:flex" aria-label="折叠侧边栏">
           {collapsed ? <ChevronRight className="h-5 w-5" /> : <ChevronLeft className="h-5 w-5" />}

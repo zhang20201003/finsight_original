@@ -2,31 +2,6 @@
 
 `FinSight` 是本地研究工作台的前后端整合项目。它把财报下载、PDF 解析、Wiki 研究资产、智能分析、事实核查、持续跟踪、法务合规和多智能体聊天统一到一个 React 工作台中。
 
-## GitHub 代码仓说明
-
-本仓库是比赛提交用的精简 monorepo，只保留当前版本代码、配置模板、README 和少量脱敏样例；本机运行态数据、PDF、数据库、解析结果、Hermes 会话和未使用图片资产不进入仓库。
-
-| 功能 | GitHub 代码仓路径 | 本机运行路径 |
-| --- | --- | --- |
-| 项目总览 / 系统架构 | `README.md` | `/home/maoyd/finsight/README.md` |
-| 聚合后端 / API Gateway | `apps/api-gateway/README.md` | `/home/maoyd/finsight/backend/README.md` |
-| 前端容器目录说明 | `docs/source-readmes/finall_all_front_0516.README.md` | `/home/maoyd/finsight/finall_all_front_0516/README.md` |
-| 当前主 React 前端 | `apps/web/README.md` | `/home/maoyd/finsight/finall_all_front_0516/front/README.md` |
-| 旧单页聊天前端 | `legacy/frontend-static/README.md` | `/home/maoyd/finsight/front/README.md` |
-| PDF 解析 / 溯源 / 财务抽取 | `services/pdf-parser/README.md` | `/home/maoyd/finsight/pdf2md_web/README.md` |
-| PDF 下载服务 / 巨潮公告检索 | `services/report-finder/README.md` | `/home/maoyd/report-finder-service/README.md` |
-| Wiki 知识库 / 语义层 | `docs/wiki/README.md` | `/home/maoyd/wiki/README.md` |
-| PostgreSQL 结构化证据层 | `data-pipeline/db/README.md` | `/home/maoyd/DB/README.md` |
-| KupasEval / E2E 评测语料 | `examples/eval_datasets/README.md` | `/home/maoyd/finsight/eval_datasets/README.md` |
-| 头像与体验资产工具 | `scripts/tools/README.md` | `/home/maoyd/finsight/tools/README.md` |
-| 测试说明 | `examples/test/README.md` | `/home/maoyd/finsight/test/README.md` |
-| 普通财报问答 Agent | `agents/hermes/finsight_assistant/README.md` | `/home/maoyd/.hermes/profiles/finsight_assistant/README.md` |
-| 智能分析 Agent | `agents/hermes/finsight_analysis/README.md` | `/home/maoyd/.hermes/profiles/finsight_analysis/README.md` |
-| 事实核查 Agent | `agents/hermes/finsight_factchecker/README.md` | `/home/maoyd/.hermes/profiles/finsight_factchecker/README.md` |
-| 持续跟踪 Agent | `agents/hermes/finsight_tracking/README.md` | `/home/maoyd/.hermes/profiles/finsight_tracking/README.md` |
-| 法务合规 Agent | `agents/hermes/finsight_legal/README.md` | `/home/maoyd/.hermes/profiles/finsight_legal/README.md` |
-| 法务 Milvus 法规向量库 | `agents/hermes/finsight_legal/milvus/README.md` | `/home/maoyd/.hermes/profiles/finsight_legal/milvus/README.md` |
-
 ## 0. 2026-05-29 全量检查结论
 
 本 README 按项目真实路径和当前运行状态更新。比赛规则只作为关注点，本项目文档的主线仍是“系统能做什么、如何运行、数据在哪里、证据如何回溯”。

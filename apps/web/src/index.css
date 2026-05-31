@@ -1511,7 +1511,7 @@ html.dark .section-label { border-color: rgba(77,124,255,.26); background: rgba(
     scroll-behavior: auto !important;
   }
 }
-@media (min-width: 1280px) and (min-height: 821px) {
+@media (min-width: 640px) {
   .agent-chat-dock.is-open,
   .agent-chat-dock.is-closed {
     inset: auto;
@@ -1521,7 +1521,7 @@ html.dark .section-label { border-color: rgba(77,124,255,.26); background: rgba(
     padding-bottom: .75rem;
   }
 }
-@media (max-width: 1279px), (max-height: 820px) {
+@media (max-width: 639px) {
   .agent-chat-page {
     min-height: calc(100dvh - var(--app-topbar-height) - var(--app-content-y));
   }
@@ -1591,8 +1591,11 @@ html.dark .section-label { border-color: rgba(77,124,255,.26); background: rgba(
   }
   .agent-chat-panel-composer .chat-composer-tool,
   .agent-chat-panel-composer .chat-composer-send {
-    height: 2.6rem;
-    width: 2.6rem;
+    height: 2.75rem;
+    width: 2.75rem;
+  }
+  .agent-chat-panel-composer .chat-composer-stop {
+    min-height: 2.75rem;
   }
 }
 html.dark .chat-heading { color: var(--color-text); }

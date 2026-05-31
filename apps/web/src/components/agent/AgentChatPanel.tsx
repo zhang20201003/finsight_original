@@ -2,6 +2,7 @@ import { useRef, useEffect, useCallback, useState, type KeyboardEvent, type Poin
 import {
   Send,
   Loader2,
+  Paperclip,
   Trash2,
   History,
   Plus,
@@ -426,7 +427,9 @@ export default function AgentChatPanel({
             className="chat-composer-textarea chat-composer-textarea-compact"
           />
             <div className="chat-composer-footer">
-              <span className="chat-composer-hint">Enter 发送 · Shift+Enter 换行</span>
+              <button className="chat-composer-tool" aria-label="添加附件" title="添加附件" type="button">
+                <Paperclip className="h-4 w-4" />
+              </button>
               <div className="chat-composer-actions">
                 <button
                   type="button"
@@ -446,7 +449,7 @@ export default function AgentChatPanel({
                 <button
                   onClick={() => sendMessage(undefined, context)}
                   disabled={sending || !input.trim()}
-                  className="chat-composer-send chat-composer-send-sm"
+                  className="chat-composer-send"
                   aria-label="发送消息"
                 >
                   {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
