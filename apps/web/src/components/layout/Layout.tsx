@@ -39,7 +39,7 @@ export default function Layout() {
   return (
     <div className="min-h-screen bg-bg text-text">
       <Sidebar collapsed={collapsed} mobileOpen={mobileSidebarOpen} onToggle={toggleSidebar} onCloseMobile={() => setMobileSidebarOpen(false)} />
-      <Topbar sidebarCollapsed={collapsed} onMenuClick={() => setMobileSidebarOpen(true)} />
+      <Topbar sidebarCollapsed={collapsed} onMenuClick={() => setMobileSidebarOpen(true)} onSidebarToggle={toggleSidebar} />
       <main
         className={`transition-all duration-300 ease-out ${collapsed ? 'lg:pl-20' : 'lg:pl-64 xl:pl-72'}`}
         style={{ paddingTop: 'var(--app-topbar-height)' }}

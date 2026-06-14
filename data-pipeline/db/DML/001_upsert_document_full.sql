@@ -241,13 +241,42 @@ INSERT INTO pdf2md.companies (
     %(company_id)s, %(stock_code)s, %(stock_name)s, %(exchange)s, %(industry)s,
     %(listing_status)s, %(aliases)s, %(raw)s, now()
 ) ON CONFLICT (company_id) DO UPDATE SET
-    stock_code = COALESCE(EXCLUDED.stock_code, pdf2md.companies.stock_code),
+    stock_code = CASE
+        WHEN EXCLUDED.raw->'company_json'->>'synthetic_stock_code' = 'true'
+          OR EXCLUDED.raw->'company_json'->>'identity_kind' IN ('generic_subject', 'non_a_share')
+          OR EXCLUDED.raw->'company_json'->>'identity_route' LIKE '%%non_a_share%%'
+          OR EXCLUDED.raw->'company_json'->>'identity_route' LIKE '%%generic%%'
+        THEN EXCLUDED.stock_code
+        ELSE COALESCE(EXCLUDED.stock_code, pdf2md.companies.stock_code)
+    END,
     stock_name = EXCLUDED.stock_name,
     exchange = COALESCE(EXCLUDED.exchange, pdf2md.companies.exchange),
     industry = COALESCE(EXCLUDED.industry, pdf2md.companies.industry),
     listing_status = COALESCE(EXCLUDED.listing_status, pdf2md.companies.listing_status),
     aliases = EXCLUDED.aliases,
     raw = pdf2md.companies.raw || EXCLUDED.raw,
+    updated_at = now();
+
+-- name: upsert_non_a_share_company
+INSERT INTO pdf2md.non_a_share_companies (
+    non_a_share_company_id, company_id, display_name, legal_name, market, exchange,
+    security_code, synthetic_code, identity_kind, identity_route, aliases, raw, updated_at
+) VALUES (
+    %(non_a_share_company_id)s, %(company_id)s, %(display_name)s, %(legal_name)s,
+    %(market)s, %(exchange)s, %(security_code)s, %(synthetic_code)s,
+    %(identity_kind)s, %(identity_route)s, %(aliases)s, %(raw)s, now()
+) ON CONFLICT (non_a_share_company_id) DO UPDATE SET
+    company_id = EXCLUDED.company_id,
+    display_name = EXCLUDED.display_name,
+    legal_name = EXCLUDED.legal_name,
+    market = EXCLUDED.market,
+    exchange = EXCLUDED.exchange,
+    security_code = EXCLUDED.security_code,
+    synthetic_code = EXCLUDED.synthetic_code,
+    identity_kind = EXCLUDED.identity_kind,
+    identity_route = EXCLUDED.identity_route,
+    aliases = EXCLUDED.aliases,
+    raw = pdf2md.non_a_share_companies.raw || EXCLUDED.raw,
     updated_at = now();
 
 -- name: normalize_company_identity
@@ -371,6 +400,13 @@ WHERE company_id <> %(company_id)s
   );
 
 -- name: prepare_filing_task_rebind
+UPDATE pdf2md.company_filings
+SET task_id = NULL,
+    updated_at = now()
+WHERE task_id = %(task_id)s
+  AND filing_id <> %(filing_id)s;
+
+-- name: rebind_filing_links
 UPDATE pdf2md.parse_runs
 SET filing_id = %(filing_id)s,
     updated_at = now()
@@ -409,11 +445,6 @@ UPDATE pdf2md.generated_reports
 SET filing_id = %(filing_id)s
 WHERE task_id = %(task_id)s
   AND filing_id IS DISTINCT FROM %(filing_id)s;
-UPDATE pdf2md.company_filings
-SET task_id = NULL,
-    updated_at = now()
-WHERE task_id = %(task_id)s
-  AND filing_id <> %(filing_id)s;
 
 -- name: upsert_company_filing
 INSERT INTO pdf2md.company_filings (
@@ -438,6 +469,28 @@ INSERT INTO pdf2md.company_filings (
     raw = pdf2md.company_filings.raw || EXCLUDED.raw,
     updated_at = now();
 
+-- name: upsert_non_a_share_company_filing
+INSERT INTO pdf2md.non_a_share_company_filings (
+    non_a_share_filing_id, non_a_share_company_id, filing_id, task_id, report_year,
+    report_period, report_type, title, source_url, pdf_path, is_latest, raw, updated_at
+) VALUES (
+    %(non_a_share_filing_id)s, %(non_a_share_company_id)s, %(filing_id)s,
+    %(task_id)s, %(report_year)s, %(report_period)s, %(report_type)s, %(title)s,
+    %(source_url)s, %(pdf_path)s, %(is_latest)s, %(raw)s, now()
+) ON CONFLICT (non_a_share_filing_id) DO UPDATE SET
+    non_a_share_company_id = EXCLUDED.non_a_share_company_id,
+    filing_id = EXCLUDED.filing_id,
+    task_id = EXCLUDED.task_id,
+    report_year = EXCLUDED.report_year,
+    report_period = EXCLUDED.report_period,
+    report_type = EXCLUDED.report_type,
+    title = EXCLUDED.title,
+    source_url = EXCLUDED.source_url,
+    pdf_path = EXCLUDED.pdf_path,
+    is_latest = EXCLUDED.is_latest,
+    raw = pdf2md.non_a_share_company_filings.raw || EXCLUDED.raw,
+    updated_at = now();
+
 -- name: upsert_parse_run
 INSERT INTO pdf2md.parse_runs (
     parse_run_id, task_id, filing_id, mineru_task_id, parser_name, parser_version,
@@ -447,8 +500,8 @@ INSERT INTO pdf2md.parse_runs (
     %(parse_run_id)s, %(task_id)s, %(filing_id)s, %(mineru_task_id)s, %(parser_name)s,
     %(parser_version)s, %(schema_version)s, %(rule_version)s, %(status)s,
     %(started_at)s, %(completed_at)s, %(quality_score)s, %(quality_summary)s, %(raw)s, now()
-) ON CONFLICT (parse_run_id) DO UPDATE SET
-    task_id = EXCLUDED.task_id,
+) ON CONFLICT (task_id) DO UPDATE SET
+    parse_run_id = EXCLUDED.parse_run_id,
     filing_id = EXCLUDED.filing_id,
     mineru_task_id = EXCLUDED.mineru_task_id,
     parser_name = EXCLUDED.parser_name,

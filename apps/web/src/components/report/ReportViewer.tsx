@@ -9,7 +9,7 @@ import type { AgentQuickQuestionInput } from '../../lib/quickQuestions'
 interface Company { code: string; name: string; dir: string; hasReport: boolean; reportCount: number; hasFactcheck?: boolean; factcheckCount?: number; hasTracking?: boolean; trackingCount?: number; hasLegal?: boolean; legalCount?: number }
 interface ReportItem { filename: string; url: string; size: number; mtime: string }
 interface Props {
-  agentConfig: { apiPrefix: string; title: string; description: string; quickQuestions: AgentQuickQuestionInput[] }
+  agentConfig: { apiPrefix: string; title: string; description: string; quickQuestions: AgentQuickQuestionInput[]; quickQuestionClassName?: string }
   pageTitle: string
   reportType: 'analysis' | 'factcheck' | 'tracking' | 'legal'
   reportApiSuffix: string

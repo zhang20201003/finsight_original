@@ -35,6 +35,14 @@ FINANCIAL_TABLE_CONTAMINATION_RE = re.compile(
 GENERIC_MISSING_CITATION_RE = re.compile(r"pdf_page(?:_number)?=未返回.*?table_index=未返回")
 MISMATCHED_H3_RE = re.compile(r"^###\s+(\d+)\.(\d+)\s+", re.M)
 API_LINK_RE = re.compile(r"\]\((/api/(?:pdf_page|source)/[^()\s]+?)\)")
+HTML_API_ANCHOR_RE = re.compile(
+    r"<a\b(?=[^>]*\bhref=[\"'][^\"']*/api/(?:pdf_page|source)/[^\"']*[\"'])([^>]*)>",
+    re.I,
+)
+INVALID_PROVENANCE_TOKEN_RE = re.compile(
+    r"(?:/api/(?:pdf_page|source)/[^\"')<\s]*(?:/None|/null|/unknown|/未返回)|:p(?:None|null|unknown|未返回))",
+    re.I,
+)
 MECHANICAL_H3_LABELS = {"事实", "计算", "判断", "风险/改善条件", "风险 / 改善条件"}
 HTML_SIDEBAR_NAV_MARKERS = (
     "nav-sidebar",
@@ -417,6 +425,20 @@ def validate(prefix: Path) -> dict[str, Any]:
         warnings.append("missing_source_links")
     elif api_source_links < 6:
         warnings.append(f"weak_source_link_coverage:{api_source_links}")
+    invalid_provenance_tokens = INVALID_PROVENANCE_TOKEN_RE.findall("\n".join([md, html, json.dumps(data, ensure_ascii=False)]))
+    if invalid_provenance_tokens:
+        failures.append(f"invalid_provenance_link_tokens:{len(invalid_provenance_tokens)}")
+
+    api_anchor_attr_gaps = []
+    for anchor in HTML_API_ANCHOR_RE.finditer(html):
+        attrs = anchor.group(1)
+        has_target_blank = re.search(r"\btarget=[\"']_blank[\"']", attrs, re.I)
+        rel_match = re.search(r"\brel=[\"']([^\"']+)[\"']", attrs, re.I)
+        rel_tokens = set((rel_match.group(1).lower().split() if rel_match else []))
+        if not has_target_blank or not {"noopener", "noreferrer"}.issubset(rel_tokens):
+            api_anchor_attr_gaps.append(attrs[:160])
+    if api_anchor_attr_gaps:
+        failures.append(f"api_links_not_new_tab:{len(api_anchor_attr_gaps)}")
 
     section_bodies = re.split(r"^##\s+", md, flags=re.M)[1:]
     short_sections = []

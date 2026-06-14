@@ -52,6 +52,15 @@ const steps = [
   { to: '/legal', icon: Scale, label: '法务合规', desc: '展示智能体出具的法律意见书' },
 ]
 
+const workflowChips = [
+  { to: '/search', label: '下载' },
+  { to: '/parse', label: '解析' },
+  { to: '/analysis', label: '分析' },
+  { to: '/verify', label: '核查' },
+  { to: '/tracking', label: '跟踪' },
+  { to: '/legal', label: '法务' },
+]
+
 function formatTime(value: string) {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return ''
@@ -156,26 +165,25 @@ export default function Dashboard() {
   return (
     <div className="space-y-8">
       {/* ── Hero + Stats + Active Company ── */}
-      <section className="premium-shell hero-band overflow-hidden rounded-[28px]">
-        <div className="border-b border-border/80 bg-white/48 px-5 py-4 backdrop-blur">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="secondary-kicker">
+      <section className="premium-shell hero-band dashboard-hero overflow-hidden rounded-[28px]">
+        <div className="border-b border-border/80 bg-white/48 px-5 py-4 backdrop-blur sm:px-6">
+          <div className="dashboard-hero-header grid items-center gap-3 sm:grid-cols-[1fr_auto] xl:grid-cols-[1fr_360px] 2xl:gap-6 2xl:grid-cols-[1fr_390px]">
+            <div className="secondary-kicker w-fit justify-self-start">
               <LayoutDashboard className="h-3.5 w-3.5" />
               Workspace
             </div>
-            <div className="secondary-step-row">
-              <span className="secondary-step-chip">下载</span>
-              <span className="secondary-step-chip">解析</span>
-              <span className="secondary-step-chip">分析</span>
-              <span className="secondary-step-chip">核查</span>
-              <span className="secondary-step-chip">跟踪</span>
-              <span className="secondary-step-chip">法务</span>
+            <div className="secondary-step-row w-full justify-center justify-self-stretch sm:w-auto sm:justify-self-end xl:w-full">
+              {workflowChips.map((chip) => (
+                <Link key={chip.to} to={chip.to} className="secondary-step-chip">
+                  {chip.label}
+                </Link>
+              ))}
             </div>
           </div>
         </div>
-        <div className="grid gap-5 px-5 py-5 sm:px-6 sm:py-6 xl:grid-cols-[1fr_360px] 2xl:gap-6 2xl:grid-cols-[1fr_390px]">
+        <div className="dashboard-hero-body grid gap-5 px-5 py-5 sm:px-6 sm:py-6 xl:grid-cols-[1fr_360px] 2xl:gap-6 2xl:grid-cols-[1fr_390px]">
           {/* Left: Title + Stats */}
-          <div className="flex flex-col justify-between gap-5 2xl:gap-7">
+          <div className="dashboard-hero-main flex flex-col justify-between gap-5 2xl:gap-7">
             <div>
               <div className="page-title-tag"><h1 className="text-[1.75rem] font-bold leading-tight tracking-tight text-text md:text-[2.35rem]">
                 公司研究工作台
@@ -189,7 +197,7 @@ export default function Dashboard() {
               <img
                 src="/illustrations/finsight-system-map-hero.svg"
                 alt="金融科技公司研究工作台插画"
-                className="h-full w-full object-cover"
+                className="block h-full w-full object-contain"
               />
             </div>
 
@@ -210,7 +218,7 @@ export default function Dashboard() {
           </div>
 
           {/* Right: Active Company */}
-          <aside className="premium-card flex flex-col rounded-[24px] p-5">
+          <aside className="premium-card dashboard-active-card flex flex-col rounded-[24px] p-5">
             <div className="flex items-start justify-between gap-4">
               <div className="min-w-0">
                 <p className="text-sm font-medium text-text-muted">当前优先研究对象</p>

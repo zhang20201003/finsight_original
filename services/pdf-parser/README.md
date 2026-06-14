@@ -545,6 +545,14 @@ FINANCIAL_LLM_MODEL=qwen3.6 \
 ./run.sh
 ```
 
+也可以使用当前本机 Gemma4 vLLM 预设，不会覆盖原来的 Qwen3.6 配置：
+
+```bash
+FINANCIAL_LLM_JUDGE_ENABLED=1 \
+FINANCIAL_LLM_PRESET=gemma4 \
+./run.sh
+```
+
 边界很重要：
 
 - LLM 只判断候选表是否为正式资产负债表、利润表或现金流量表。
@@ -557,6 +565,7 @@ FINANCIAL_LLM_MODEL=qwen3.6 \
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `FINANCIAL_LLM_JUDGE_ENABLED` | `0` | 是否启用 LLM 表格裁判 |
+| `FINANCIAL_LLM_PRESET` | 空 | 可选本地预设；`gemma4` 指向 `http://127.0.0.1:8006/v1` 和 `Gemma-4-26B-A4B-it-NVFP4` |
 | `FINANCIAL_LLM_API_BASE` | 空 | OpenAI-compatible API base，可填根路径或 `/v1` |
 | `FINANCIAL_LLM_MODEL` | `qwen3.6` | 裁判模型名 |
 | `FINANCIAL_LLM_TIMEOUT` | `45` | 请求超时秒数 |

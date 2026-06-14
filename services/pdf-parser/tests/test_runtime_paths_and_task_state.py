@@ -215,6 +215,103 @@ class TaskArtifactStateTest(unittest.TestCase):
         finally:
             app.DB_PATH = old_db_path
 
+    def test_duplicate_filename_finds_existing_non_failed_task(self):
+        old_db_path = app.DB_PATH
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                app.DB_PATH = os.path.join(tmpdir, "tasks.db")
+                app._init_db()
+                base = {
+                    "task_id": "completed-task",
+                    "mineru_task_id": None,
+                    "filename": "same.pdf",
+                    "file_size": 1,
+                    "pdf_page_count": 1,
+                    "status": COMPLETED,
+                    "stage": COMPLETED,
+                    "created_at": "2026-05-01T00:00:00Z",
+                    "uploaded_at": "2026-05-01T00:00:00Z",
+                    "submitted_at": None,
+                    "started_at": None,
+                    "completed_at": "2026-05-01T00:01:00Z",
+                    "cancelled": False,
+                    "error": None,
+                    "markdown_path": None,
+                    "upload_path": None,
+                    "last_progress_log_time": None,
+                    "last_status_payload": None,
+                    "last_polled_at": None,
+                    "consecutive_status_failures": 0,
+                    "submit_config": {},
+                    "logs": [],
+                }
+                app._save_task(base, allow_insert=True)
+                failed = dict(base)
+                failed.update(
+                    {
+                        "task_id": "failed-newer-task",
+                        "status": FAILED,
+                        "stage": FAILED,
+                        "created_at": "2026-05-01T00:02:00Z",
+                        "completed_at": "2026-05-01T00:03:00Z",
+                    }
+                )
+                app._save_task(failed, allow_insert=True)
+
+                duplicate = app._find_duplicate_filename_task("same.pdf")
+
+                self.assertIsNotNone(duplicate)
+                self.assertEqual(duplicate["task_id"], "completed-task")
+        finally:
+            app.DB_PATH = old_db_path
+
+    def test_duplicate_filename_ignores_failed_and_cancelled_tasks(self):
+        old_db_path = app.DB_PATH
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                app.DB_PATH = os.path.join(tmpdir, "tasks.db")
+                app._init_db()
+                base = {
+                    "task_id": "failed-task",
+                    "mineru_task_id": None,
+                    "filename": "retry.pdf",
+                    "file_size": 1,
+                    "pdf_page_count": 1,
+                    "status": FAILED,
+                    "stage": FAILED,
+                    "created_at": "2026-05-01T00:00:00Z",
+                    "uploaded_at": "2026-05-01T00:00:00Z",
+                    "submitted_at": None,
+                    "started_at": None,
+                    "completed_at": "2026-05-01T00:01:00Z",
+                    "cancelled": False,
+                    "error": None,
+                    "markdown_path": None,
+                    "upload_path": None,
+                    "last_progress_log_time": None,
+                    "last_status_payload": None,
+                    "last_polled_at": None,
+                    "consecutive_status_failures": 0,
+                    "submit_config": {},
+                    "logs": [],
+                }
+                app._save_task(base, allow_insert=True)
+                cancelled = dict(base)
+                cancelled.update(
+                    {
+                        "task_id": "cancelled-task",
+                        "status": CANCELLED,
+                        "stage": CANCELLED,
+                        "created_at": "2026-05-01T00:02:00Z",
+                        "cancelled": True,
+                    }
+                )
+                app._save_task(cancelled, allow_insert=True)
+
+                self.assertIsNone(app._find_duplicate_filename_task("retry.pdf"))
+        finally:
+            app.DB_PATH = old_db_path
+
 
 class ApiLayerTest(unittest.TestCase):
     def test_health_endpoint_uses_submit_readiness_payload(self):

@@ -16,6 +16,9 @@
 - HTML 出现侧边目录导航（如 `nav-sidebar`、`nav-toggle`、`with-sidebar`、`nav-item`）。
 - 未解析模板占位符。
 - 可回溯页码未修复。
+- 可回溯页码被隐藏而非补全。
+- HTML 中 `/api/pdf_page` 或 `/api/source` 链接未使用 `target="_blank" rel="noopener noreferrer"`。
+- HTML/Markdown/JSON 出现 `/None`、`/unknown`、`pNone`、`punknown` 等无效证据链接或证据 ID。
 - 财务指标表混入 `task_id`、`pdf_page`、`table_index` 等证据元数据。
 - 核心指标在源文件有三年值却被报告写成 `未返回`。
 - JSON 章节内容过薄。

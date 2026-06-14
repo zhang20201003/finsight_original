@@ -8,20 +8,71 @@ from typing import Any, Literal
 import httpx
 from pydantic import BaseModel, Field
 
+from services.hermes_model_control import describe_all_profile_models, infer_model_mode, set_all_profile_model_modes
+
 ProviderKey = Literal["cloud", "local"]
 
 CONFIG_DIR = Path(os.environ.get("FINSIGHT_CONFIG_DIR", Path(__file__).resolve().parents[1] / ".finsight"))
 CONFIG_PATH = CONFIG_DIR / "llm_settings.json"
+KIMI_PROVIDER = {
+    "enabled": True,
+    "providerName": "Hermes / Kimi",
+    "baseUrl": os.environ.get("FINSIGHT_KIMI_LLM_BASE_URL", "hermes://kimi-coding"),
+    "apiKey": "",
+    "model": os.environ.get("FINSIGHT_KIMI_LLM_MODEL", "kimi-for-coding"),
+    "temperature": 0.2,
+    "maxTokens": 8192,
+    "timeoutSeconds": 180,
+    "chatTemplateKwargs": {},
+}
+MINIMAX_PROVIDER = {
+    "enabled": True,
+    "providerName": "Hermes / Minimax",
+    "baseUrl": os.environ.get("FINSIGHT_MINIMAX_LLM_BASE_URL", "hermes://minimax-cn"),
+    "apiKey": "",
+    "model": os.environ.get("FINSIGHT_MINIMAX_LLM_MODEL", "MiniMax-M3"),
+    "temperature": 0.2,
+    "maxTokens": 8192,
+    "timeoutSeconds": 180,
+    "chatTemplateKwargs": {},
+}
+LOCAL_GEMMA4_PROVIDER = {
+    "enabled": True,
+    "providerName": "本地 vLLM / Gemma4",
+    "baseUrl": (
+        os.environ.get("FINSIGHT_LOCAL_LLM_BASE_URL")
+        or os.environ.get("FINSIGHT_GEMMA4_LLM_BASE_URL")
+        or "http://127.0.0.1:8006/v1"
+    ),
+    "apiKey": os.environ.get("FINSIGHT_LOCAL_LLM_API_KEY") or os.environ.get("FINSIGHT_GEMMA4_LLM_API_KEY", ""),
+    "model": (
+        os.environ.get("FINSIGHT_LOCAL_LLM_MODEL")
+        or os.environ.get("FINSIGHT_GEMMA4_LLM_MODEL")
+        or "Gemma-4-26B-A4B-it-NVFP4"
+    ),
+    "temperature": 0.2,
+    "maxTokens": 8192,
+    "timeoutSeconds": 600,
+    "chatTemplateKwargs": {"enable_thinking": False},
+}
 LOCAL_QWEN_PROVIDER = {
     "enabled": True,
     "providerName": "本地 vLLM / Qwen3.6",
-    "baseUrl": os.environ.get("FINSIGHT_LOCAL_LLM_BASE_URL", "http://127.0.0.1:8004/v1"),
-    "apiKey": os.environ.get("FINSIGHT_LOCAL_LLM_API_KEY", ""),
-    "model": os.environ.get("FINSIGHT_LOCAL_LLM_MODEL", "Qwen3.6-35B-A3B-FP8"),
+    "baseUrl": os.environ.get("FINSIGHT_QWEN36_LLM_BASE_URL", "http://127.0.0.1:8004/v1"),
+    "apiKey": os.environ.get("FINSIGHT_QWEN36_LLM_API_KEY", ""),
+    "model": os.environ.get("FINSIGHT_QWEN36_LLM_MODEL", "Qwen3.6-35B-A3B-FP8"),
     "temperature": 0.2,
-    "maxTokens": 262144,
+    "maxTokens": 8192,
     "timeoutSeconds": 180,
     "chatTemplateKwargs": {"enable_thinking": False},
+}
+LOCAL_MODEL_PRESETS = {
+    "qwen36": deepcopy(LOCAL_QWEN_PROVIDER),
+    "gemma4": deepcopy(LOCAL_GEMMA4_PROVIDER),
+}
+CLOUD_MODEL_PRESETS = {
+    "kimi": deepcopy(KIMI_PROVIDER),
+    "minimax": deepcopy(MINIMAX_PROVIDER),
 }
 LEGACY_LOCAL_BASE_URLS = {"http://localhost:8000/v1", "http://127.0.0.1:8000/v1"}
 LEGACY_LOCAL_MODELS = {"local-model", ""}
@@ -53,7 +104,7 @@ class LLMProviderUpdate(BaseModel):
     clearApiKey: bool = False
     model: str = Field(default="", max_length=120)
     temperature: float = Field(default=0.2, ge=0, le=2)
-    maxTokens: int = Field(default=262144, ge=1, le=262144)
+    maxTokens: int = Field(default=8192, ge=1, le=262144)
     timeoutSeconds: int = Field(default=60, ge=5, le=600)
 
 
@@ -104,6 +155,25 @@ def _sanitize_provider(provider: dict[str, Any]) -> dict[str, Any]:
     return cleaned
 
 
+def _apply_local_model_preset_extras(provider: dict[str, Any]) -> dict[str, Any]:
+    model = str(provider.get("model") or "").strip()
+    for preset in LOCAL_MODEL_PRESETS.values():
+        if model == preset["model"]:
+            provider["chatTemplateKwargs"] = deepcopy(preset.get("chatTemplateKwargs") or {})
+            break
+    return provider
+
+
+def _apply_cloud_model_preset_extras(provider: dict[str, Any]) -> dict[str, Any]:
+    model = str(provider.get("model") or "").strip()
+    for preset in CLOUD_MODEL_PRESETS.values():
+        if model == preset["model"]:
+            provider["chatTemplateKwargs"] = deepcopy(preset.get("chatTemplateKwargs") or {})
+            provider["apiKey"] = ""
+            break
+    return provider
+
+
 def _migrate_legacy_local_provider(settings: dict[str, Any]) -> None:
     local = settings["providers"].get("local", {})
     base_url = _normalize_base_url(str(local.get("baseUrl") or ""))
@@ -121,6 +191,41 @@ def _public_provider(provider: dict[str, Any]) -> dict[str, Any]:
     return public
 
 
+def _public_local_model_presets() -> dict[str, Any]:
+    return {
+        key: _public_provider(_sanitize_provider(deepcopy(value)))
+        for key, value in LOCAL_MODEL_PRESETS.items()
+    }
+
+
+def _public_cloud_model_presets() -> dict[str, Any]:
+    return {
+        key: _public_provider(_sanitize_provider(deepcopy(value)))
+        for key, value in CLOUD_MODEL_PRESETS.items()
+    }
+
+
+def _hermes_mode_for_provider(provider: dict[str, Any]) -> str | None:
+    mode = infer_model_mode(
+        provider_name=str(provider.get("providerName") or ""),
+        model=str(provider.get("model") or ""),
+        base_url=str(provider.get("baseUrl") or ""),
+    )
+    return mode
+
+
+def _sync_hermes_model_settings(settings: dict[str, Any]) -> dict[str, Any] | None:
+    active_provider_key = settings.get("activeProvider", "local")
+    provider = (settings.get("providers") or {}).get(active_provider_key) or {}
+    if not isinstance(provider, dict) or not provider.get("enabled", True):
+        return None
+
+    mode = _hermes_mode_for_provider(provider)
+    if not mode:
+        return None
+    return set_all_profile_model_modes(mode)
+
+
 def load_llm_settings(include_secrets: bool = False) -> dict[str, Any]:
     settings = deepcopy(DEFAULT_SETTINGS)
     if CONFIG_PATH.exists():
@@ -133,6 +238,8 @@ def load_llm_settings(include_secrets: bool = False) -> dict[str, Any]:
 
     for key in ("cloud", "local"):
         settings["providers"][key] = _sanitize_provider(settings["providers"].get(key, {}))
+    settings["providers"]["local"] = _apply_local_model_preset_extras(settings["providers"]["local"])
+    settings["providers"]["cloud"] = _apply_cloud_model_preset_extras(settings["providers"]["cloud"])
 
     _migrate_legacy_local_provider(settings)
 
@@ -147,6 +254,12 @@ def load_llm_settings(include_secrets: bool = False) -> dict[str, Any]:
         key: _public_provider(value)
         for key, value in settings["providers"].items()
     }
+    public["localModelPresets"] = _public_local_model_presets()
+    public["cloudModelPresets"] = _public_cloud_model_presets()
+    try:
+        public["hermesProfiles"] = describe_all_profile_models()
+    except Exception:
+        public["hermesProfiles"] = {}
     return public
 
 
@@ -164,9 +277,17 @@ def save_llm_settings(update: LLMSettingsUpdate) -> dict[str, Any]:
             provider["apiKey"] = ""
         elif incoming.get("apiKey") is not None and incoming.get("apiKey", "").strip():
             provider["apiKey"] = incoming["apiKey"].strip()
-        next_settings["providers"][key] = _sanitize_provider(provider)
+        provider = _sanitize_provider(provider)
+        if key == "local":
+            provider = _apply_local_model_preset_extras(provider)
+        elif key == "cloud":
+            provider = _apply_cloud_model_preset_extras(provider)
+        next_settings["providers"][key] = provider
 
+    hermes_sync = _sync_hermes_model_settings(next_settings)
     next_settings["updatedAt"] = datetime.now(timezone.utc).isoformat()
+    if hermes_sync:
+        next_settings["lastHermesSync"] = hermes_sync
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     CONFIG_PATH.write_text(
         json.dumps(next_settings, ensure_ascii=False, indent=2),
@@ -186,11 +307,38 @@ def _provider_from_request(request: LLMTestRequest) -> dict[str, Any]:
             provider["apiKey"] = ""
         elif incoming.get("apiKey") is not None and incoming.get("apiKey", "").strip():
             provider["apiKey"] = incoming["apiKey"].strip()
-    return _sanitize_provider(provider)
+    provider = _sanitize_provider(provider)
+    if request.provider == "local":
+        provider = _apply_local_model_preset_extras(provider)
+    elif request.provider == "cloud":
+        provider = _apply_cloud_model_preset_extras(provider)
+    return provider
 
 
 async def test_llm_provider(request: LLMTestRequest) -> dict[str, Any]:
     provider = _provider_from_request(request)
+    if provider["baseUrl"].startswith("hermes://"):
+        mode = _hermes_mode_for_provider(provider)
+        if not mode:
+            return {
+                "ok": False,
+                "provider": request.provider,
+                "statusCode": None,
+                "latencyMs": 0,
+                "model": provider["model"],
+                "message": f"无法识别 Hermes 模型预设：{provider['model']}",
+            }
+        profiles = describe_all_profile_models()
+        matching_profiles = [item for item in profiles.values() if item.get("mode") == mode]
+        state = "当前已同步" if len(matching_profiles) == len(profiles) else "保存后会同步"
+        return {
+            "ok": True,
+            "provider": request.provider,
+            "statusCode": None,
+            "latencyMs": 0,
+            "model": provider["model"],
+            "message": f"Hermes 预设有效：{provider['model']}；{state}。实际调用使用 Hermes credential pool。",
+        }
     if not provider["baseUrl"]:
         return {"ok": False, "message": "请先填写 Base URL", "provider": request.provider}
     if not provider["model"]:

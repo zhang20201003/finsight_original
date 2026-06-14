@@ -1,6 +1,6 @@
 import json
 from dataclasses import dataclass
-from typing import AsyncGenerator, Literal
+from typing import Any, AsyncGenerator, Literal
 
 import httpx
 
@@ -33,11 +33,30 @@ def _get_profile(profile: HermesProfile) -> dict:
     return HERMES_PROFILES[profile]
 
 
+def _build_run_payload(
+    model: str,
+    input: str | list[dict[str, Any]],
+    conversation_history: list[dict[str, Any]],
+    *,
+    session_id: str | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "model": model,
+        "input": input,
+    }
+    if session_id:
+        payload["session_id"] = session_id
+    if conversation_history:
+        payload["conversation_history"] = conversation_history
+    return payload
+
+
 async def create_run(
-    input: str,
-    conversation_history: list[dict],
+    input: str | list[dict[str, Any]],
+    conversation_history: list[dict[str, Any]],
     *,
     profile: HermesProfile = "finsight_assistant",
+    session_id: str | None = None,
 ) -> str:
     """POST /v1/runs, return run_id."""
     cfg = _get_profile(profile)
@@ -45,12 +64,12 @@ async def create_run(
         "Authorization": HERMES_KEY,
         "Content-Type": "application/json",
     }
-    payload: dict = {
-        "model": cfg["model"],
-        "input": input,
-    }
-    if conversation_history:
-        payload["conversation_history"] = conversation_history
+    payload = _build_run_payload(
+        cfg["model"],
+        input,
+        conversation_history,
+        session_id=session_id,
+    )
 
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.post(cfg["base"], headers=headers, json=payload)

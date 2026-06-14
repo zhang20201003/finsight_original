@@ -258,6 +258,7 @@ _CANONICAL_FALLBACK: dict[str, str] = {
 }
 DDL_PATH = BASE_DIR / "DDL" / "001_create_pdf2md_schema.sql"
 DML_PATH = BASE_DIR / "DML" / "001_upsert_document_full.sql"
+ENRICHED_DML_PATH = BASE_DIR / "DML" / "002_build_financial_items_enriched.sql"
 
 
 def json_value(value: Any) -> Any:
@@ -454,6 +455,18 @@ _LEGACY_CNINFO_FILENAME_RE = re.compile(
 
 def is_a_share_stock_code(value: Any) -> bool:
     return bool(_A_SHARE_CODE_RE.match(str(value or "").strip()))
+
+
+def is_non_a_share_company_json(company_json: dict[str, Any]) -> bool:
+    if company_json.get("synthetic_stock_code") is True:
+        return True
+    if str(company_json.get("identity_kind") or "").strip() in {"generic_subject", "non_a_share"}:
+        return True
+    route = str(company_json.get("identity_route") or "")
+    if "non_a_share" in route or "generic" in route:
+        return True
+    stock_code = str(company_json.get("stock_code") or "").strip()
+    return bool(stock_code and not is_a_share_stock_code(stock_code))
 
 
 def strip_report_name_noise(value: Any) -> str:
@@ -706,7 +719,9 @@ def lookup_wiki_company(
 def wiki_company_params(match: dict[str, Any], fallback: dict[str, Any]) -> dict[str, Any]:
     company_json = match["company_json"]
     report = match.get("report") if isinstance(match.get("report"), dict) else None
-    stock_code = str(company_json.get("stock_code") or fallback.get("stock_code") or "").strip() or None
+    is_non_a_share = is_non_a_share_company_json(company_json)
+    source_stock_code = str(company_json.get("stock_code") or "").strip()
+    stock_code = str((None if is_non_a_share else company_json.get("stock_code")) or fallback.get("stock_code") or "").strip() or None
     fallback_stock_code = str(fallback.get("stock_code") or "").strip()
     fallback_stock_name = str(fallback.get("stock_name") or "").strip()
     short_name = (
@@ -718,6 +733,14 @@ def wiki_company_params(match: dict[str, Any], fallback: dict[str, Any]) -> dict
         or company_json.get("company_full_name")
         or company_json.get("company_id")
     )
+    if is_non_a_share and source_stock_code and str(short_name or "").strip() == source_stock_code:
+        short_name = (
+            company_json.get("company_short_name")
+            or company_json.get("stock_name")
+            or company_json.get("company_full_name")
+            or fallback_stock_name
+            or source_stock_code
+        )
     if stock_code:
         code_match_detail = code_to_name_detail(stock_code)
         mapped_stock_name = strip_report_name_noise(code_match_detail.get("stock_name"))
@@ -743,24 +766,41 @@ def wiki_company_params(match: dict[str, Any], fallback: dict[str, Any]) -> dict
         "company_json": company_json,
         "fallback_filename_inference": fallback.get("raw") or {},
     }
-    identity = identity_rules.canonicalize_identity(
-        stock_code=stock_code,
-        company_short_name=short_name,
-        company_full_name=full_name,
-        exchange=company_json.get("exchange") or infer_exchange_from_code(stock_code),
-    )
-    canonical_company_id = identity.company_id if stock_code else (
-        company_json.get("company_id") or stable_id("co", stock_code or short_name)
-    )
+    if is_non_a_share:
+        identity = identity_rules.canonicalize_identity(
+            stock_code="",
+            company_short_name=short_name,
+            company_full_name=full_name,
+            exchange=company_json.get("exchange") or company_json.get("market") or "GENERIC",
+        )
+        canonical_company_id = company_json.get("company_id") or identity.company_id
+        normalized_stock_code = None
+        normalized_exchange = company_json.get("exchange") or company_json.get("market") or "GENERIC"
+        listing_status = company_json.get("listing_status") or "non_a_share"
+    else:
+        identity = identity_rules.canonicalize_identity(
+            stock_code=stock_code,
+            company_short_name=short_name,
+            company_full_name=full_name,
+            exchange=company_json.get("exchange") or infer_exchange_from_code(stock_code),
+        )
+        canonical_company_id = identity.company_id if stock_code else (
+            company_json.get("company_id") or stable_id("co", stock_code or short_name)
+        )
+        normalized_stock_code = identity.stock_code or None
+        normalized_exchange = identity.exchange
+        listing_status = company_json.get("listing_status") or ("listed" if stock_code else None)
     company = {
         "company_id": canonical_company_id,
-        "stock_code": identity.stock_code or None,
+        "stock_code": normalized_stock_code,
         "stock_name": identity.company_short_name or "unknown_company",
-        "exchange": identity.exchange,
+        "exchange": normalized_exchange,
         "industry": company_json.get("industry") or company_json.get("industry_tushare"),
-        "listing_status": company_json.get("listing_status") or ("listed" if stock_code else None),
+        "listing_status": listing_status,
         "aliases": json_value(aliases),
         "raw": json_value(raw),
+        "_is_non_a_share": is_non_a_share,
+        "_source_stock_code": source_stock_code,
         "_wiki_company_json": company_json,
         "_wiki_report": report,
         "_wiki_company_dir": str(match["company_dir"]),
@@ -806,6 +846,32 @@ def company_params(
     }
 
 
+def non_a_share_company_params(company: dict[str, Any]) -> dict[str, Any] | None:
+    if not company.get("_is_non_a_share"):
+        return None
+    company_json = company.get("_wiki_company_json") if isinstance(company.get("_wiki_company_json"), dict) else {}
+    synthetic_code = str(company_json.get("stock_code") or company.get("_source_stock_code") or "").strip() or None
+    security_code = str(company_json.get("security_code") or "").strip() or None
+    market = str(company_json.get("market") or "").strip() or None
+    exchange = str(company_json.get("exchange") or company.get("exchange") or "").strip() or None
+    identity_kind = str(company_json.get("identity_kind") or "non_a_share").strip()
+    identity_route = str(company_json.get("identity_route") or "").strip() or None
+    return {
+        "non_a_share_company_id": company["company_id"],
+        "company_id": company["company_id"],
+        "display_name": company.get("stock_name") or company_json.get("company_short_name") or company["company_id"],
+        "legal_name": company_json.get("company_full_name") or company.get("stock_name"),
+        "market": market,
+        "exchange": exchange,
+        "security_code": security_code,
+        "synthetic_code": synthetic_code,
+        "identity_kind": identity_kind,
+        "identity_route": identity_route,
+        "aliases": company["aliases"],
+        "raw": company["raw"],
+    }
+
+
 def filing_params(data: dict[str, Any], doc: dict[str, Any], company: dict[str, Any]) -> dict[str, Any]:
     source_files = data.get("source_files") or {}
     pdf_ref = path_payload(source_files.get("pdf"))
@@ -847,6 +913,25 @@ def filing_params(data: dict[str, Any], doc: dict[str, Any], company: dict[str, 
     }
 
 
+def non_a_share_filing_params(company: dict[str, Any], filing: dict[str, Any]) -> dict[str, Any] | None:
+    if not company.get("_is_non_a_share"):
+        return None
+    return {
+        "non_a_share_filing_id": stable_id("non_a_share_filing", company["company_id"], filing["filing_id"]),
+        "non_a_share_company_id": company["company_id"],
+        "filing_id": filing["filing_id"],
+        "task_id": filing["task_id"],
+        "report_year": filing.get("report_year"),
+        "report_period": filing.get("report_period"),
+        "report_type": filing.get("report_type"),
+        "title": filing.get("title"),
+        "source_url": filing.get("source_url"),
+        "pdf_path": filing.get("pdf_path"),
+        "is_latest": filing.get("is_latest"),
+        "raw": filing.get("raw"),
+    }
+
+
 def parse_run_params(data: dict[str, Any], doc: dict[str, Any], filing: dict[str, Any]) -> dict[str, Any]:
     financial_data = data.get("financial_data") or {}
     quality = data.get("quality_report") or {}
@@ -871,6 +956,16 @@ def parse_run_params(data: dict[str, Any], doc: dict[str, Any], filing: dict[str
         "quality_summary": doc.get("quality_summary"),
         "raw": json_value({"task": data.get("task") or {}, "result_payload_summary": data.get("result_payload_summary") or {}}),
     }
+
+
+def existing_parse_run_id(cur, task_id: str) -> str | None:
+    cur.execute("SELECT parse_run_id FROM pdf2md.parse_runs WHERE task_id = %s", (task_id,))
+    row = cur.fetchone()
+    if not row:
+        return None
+    if isinstance(row, dict):
+        return row.get("parse_run_id")
+    return row[0]
 
 
 def link_params(doc: dict[str, Any], company: dict[str, Any], filing: dict[str, Any], run: dict[str, Any]) -> dict[str, Any]:
@@ -1601,12 +1696,18 @@ def merge_latest_financial_rows(cur) -> None:
     )
 
 
+def refresh_financial_items_enriched(cur) -> None:
+    cur.execute(ENRICHED_DML_PATH.read_text(encoding="utf-8"))
+
+
 def import_one(
     conn,
     sql: dict[str, str],
     json_path: Path,
     apply_ddl: bool = False,
     wiki_companies_dir: Path = DEFAULT_WIKI_COMPANIES_DIR,
+    refresh_enriched: bool = True,
+    import_legacy_chunks: bool = True,
 ) -> str:
     if apply_ddl:
         with conn.cursor() as cur:
@@ -1621,15 +1722,26 @@ def import_one(
     filing = filing_params(data, doc, company)
     run = parse_run_params(data, doc, filing)
     links = link_params(doc, company, filing, run)
+    non_a_share_company = non_a_share_company_params(company)
+    non_a_share_filing = non_a_share_filing_params(company, filing)
 
     with conn.cursor() as cur:
         cur.execute(sql["upsert_document"], doc)
         execute_block(cur, sql["delete_document_children"], {"task_id": task_id})
-        execute_optional_block(cur, sql, "prepare_company_identity", company)
+        run["parse_run_id"] = existing_parse_run_id(cur, task_id) or run["parse_run_id"]
+        links["parse_run_id"] = run["parse_run_id"]
+        if company.get("stock_code"):
+            execute_optional_block(cur, sql, "prepare_company_identity", company)
         cur.execute(sql["upsert_company"], company)
-        execute_optional_block(cur, sql, "normalize_company_identity", company)
+        if non_a_share_company:
+            execute_optional_block(cur, sql, "upsert_non_a_share_company", non_a_share_company)
+        if company.get("stock_code"):
+            execute_optional_block(cur, sql, "normalize_company_identity", company)
         execute_optional_block(cur, sql, "prepare_filing_task_rebind", filing)
         cur.execute(sql["upsert_company_filing"], filing)
+        if non_a_share_filing:
+            execute_optional_block(cur, sql, "upsert_non_a_share_company_filing", non_a_share_filing)
+        execute_optional_block(cur, sql, "rebind_filing_links", filing)
         cur.execute(sql["upsert_parse_run"], run)
         cur.execute(sql["update_document_links"], links)
 
@@ -1701,9 +1813,12 @@ def import_one(
         execute_many(cur, sql["insert_raw_payload_ref"], raw_payload_ref_rows(task_id, data))
         cur.execute(sql["update_financial_statement_item_links"], links)
         cur.execute(sql["update_financial_key_metric_links"], links)
-        execute_many(cur, sql["insert_document_chunk"], document_chunk_rows(task_id, run["parse_run_id"], data))
+        if import_legacy_chunks:
+            execute_many(cur, sql["insert_document_chunk"], document_chunk_rows(task_id, run["parse_run_id"], data))
         execute_many(cur, sql["insert_evidence_citation"], evidence_citation_rows(task_id, run["parse_run_id"], data))
         merge_latest_financial_rows(cur)
+        if refresh_enriched:
+            refresh_financial_items_enriched(cur)
 
     conn.commit()
     return task_id
@@ -1736,6 +1851,12 @@ def main() -> int:
     )
     parser.add_argument("--limit", type=int, default=0, help="Import at most this many files")
     parser.add_argument("--ddl", action="store_true", help="Apply DDL before import")
+    parser.add_argument("--skip-enriched", action="store_true", help="Skip refreshing the financial_items_enriched layer")
+    parser.add_argument(
+        "--skip-legacy-chunks",
+        action="store_true",
+        help="Skip pdf2md.document_chunks page/table snippets. Structured facts, pages, tables and citations are still imported.",
+    )
     args = parser.parse_args()
 
     pg_config = load_connection_config(args.config_py)
@@ -1757,7 +1878,15 @@ def main() -> int:
                 cur.execute(DDL_PATH.read_text(encoding="utf-8"))
             conn.commit()
         for file_path in files:
-            task_id = import_one(conn, sql, file_path, apply_ddl=False, wiki_companies_dir=args.wiki_companies_dir)
+            task_id = import_one(
+                conn,
+                sql,
+                file_path,
+                apply_ddl=False,
+                wiki_companies_dir=args.wiki_companies_dir,
+                refresh_enriched=not args.skip_enriched,
+                import_legacy_chunks=not args.skip_legacy_chunks,
+            )
             print(f"imported {task_id} <- {file_path}")
     finally:
         conn.close()

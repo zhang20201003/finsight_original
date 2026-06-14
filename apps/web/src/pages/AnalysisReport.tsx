@@ -6,6 +6,7 @@ const ANALYSIS_AGENT = {
   title: '分析助手',
   description: '围绕当前财报生成研究结论、偿债能力评估与同业对比。',
   quickQuestions: analysisQuickQuestions,
+  quickQuestionClassName: 'analysis-quick-question-cloud',
 }
 
 export default function AnalysisReport() {

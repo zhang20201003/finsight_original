@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { Check, Copy } from 'lucide-react'
+import { isSafeChatAssetHref, normalizeChatAssetUrl } from '../../lib/chatAssets'
 import { copyText } from '../../lib/clipboard'
 
 interface MessageRendererProps {
@@ -108,39 +109,60 @@ function isNumericCell(value: string) {
 }
 
 function isSafeLinkHref(href: string) {
-  return /^(https?:\/\/|\/|#)/.test(href)
-}
-
-function isTraceApiPath(pathname: string) {
-  return /^\/api\/(?:pdf_page|source)\//.test(pathname)
-}
-
-function isLocalOrPrivateHost(hostname: string) {
-  return (
-    hostname === 'localhost' ||
-    hostname === '127.0.0.1' ||
-    hostname.startsWith('192.168.') ||
-    hostname.startsWith('10.') ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(hostname)
-  )
-}
-
-function isKnownPublicTraceHost(url: URL) {
-  return url.hostname === 'arthurmao.synology.me' && (url.port === '8276' || url.origin === 'https://arthurmao.synology.me:8276')
+  return isSafeChatAssetHref(href)
 }
 
 function normalizeLinkHref(href: string) {
-  if (typeof window === 'undefined') return href
-  if (href.startsWith('/api/')) return `${window.location.origin}${href}`
-  try {
-    const url = new URL(href)
-    if (isTraceApiPath(url.pathname) && (isLocalOrPrivateHost(url.hostname) || isKnownPublicTraceHost(url))) {
-      return `${window.location.origin}${url.pathname}${url.search}${url.hash}`
-    }
-  } catch {
-    return href
-  }
-  return href
+  return normalizeChatAssetUrl(href)
+}
+
+const LATEX_SYMBOLS: Record<string, string> = {
+  div: '÷',
+  times: '×',
+  cdot: '·',
+  pm: '±',
+  percent: '%',
+  pi: 'π',
+  le: '≤',
+  leq: '≤',
+  ge: '≥',
+  geq: '≥',
+  neq: '≠',
+  ne: '≠',
+  approx: '≈',
+  infty: '∞',
+  to: '→',
+  rightarrow: '→',
+  longrightarrow: '→',
+  leftarrow: '←',
+  longleftarrow: '←',
+  leftrightarrow: '↔',
+  longleftrightarrow: '↔',
+  uparrow: '↑',
+  downarrow: '↓',
+  Rightarrow: '⇒',
+  Leftarrow: '⇐',
+  Leftrightarrow: '⇔',
+  implies: '⇒',
+}
+
+function isLikelyInlineMathExpression(value: string) {
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > 160 || /[\u4e00-\u9fff]/.test(trimmed)) return false
+  if (/\s/.test(trimmed) && !/[\\^_{}+\-*/=<>%()[\]!.,]/.test(trimmed)) return false
+  return /^[0-9A-Za-z\\{}_^+\-*/=<>()[\].,%!| ]+$/.test(trimmed)
+}
+
+function normalizeInlineMathExpression(value: string) {
+  return value
+    .trim()
+    .replace(/\\sqrt\[([^\]]+)\]\{([^{}]+)\}/g, '√[$1]($2)')
+    .replace(/\\sqrt\{([^{}]+)\}/g, '√($1)')
+    .replace(/(\d+)\^\{(st|nd|rd|th)\}/gi, '$1$2')
+    .replace(/\^\{([^{}]+)\}/g, '^$1')
+    .replace(/_\{([^{}]+)\}/g, '_$1')
+    .replace(/\\([A-Za-z]+|[%$#&{}])/g, (match, command: string) => LATEX_SYMBOLS[command] ?? (command === '%' ? '%' : match.replace(/^\\/, '')))
+    .replace(/\s+/g, ' ')
 }
 
 function renderInline(text: string, keyPrefix: string): ReactNode[] {
@@ -150,7 +172,9 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
 
   const patterns = [
     { type: 'code', regex: /`([^`]+)`/ },
+    { type: 'image', regex: /!\[([^\]]*)\]\((https?:\/\/[^)\s]+|\/[^)\s]*|#[^)\s]*)\)/ },
     { type: 'link', regex: /\[([^\]]+)\]\((https?:\/\/[^)\s]+|\/[^)\s]*|#[^)\s]*)\)/ },
+    { type: 'math', regex: /\$(?!\$)([^$\n]{1,160})\$(?!\$)/ },
     { type: 'bold', regex: /\*\*([^*]+)\*\*/ },
     { type: 'italic', regex: /(^|[^*])\*([^*\n]+)\*/ },
     { type: 'url', regex: /https?:\/\/[^\s)]+/ },
@@ -179,6 +203,14 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
     const key = `${keyPrefix}-${index}`
     if (type === 'code') {
       nodes.push(<code key={key} className="chat-inline-code">{match[1]}</code>)
+    } else if (type === 'image') {
+      const href = match[2]
+      const alt = match[1] || '图片附件'
+      nodes.push(isSafeLinkHref(href) ? (
+        <a key={key} href={normalizeLinkHref(href)} target="_blank" rel="noreferrer" className="chat-image-link">
+          <img src={normalizeLinkHref(href)} alt={alt} className="chat-inline-image" loading="lazy" decoding="async" />
+        </a>
+      ) : match[0])
     } else if (type === 'link') {
       const href = match[2]
       nodes.push(isSafeLinkHref(href) ? (
@@ -186,6 +218,8 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
           {match[1]}
         </a>
       ) : match[0])
+    } else if (type === 'math') {
+      nodes.push(isLikelyInlineMathExpression(match[1]) ? normalizeInlineMathExpression(match[1]) : match[0])
     } else if (type === 'bold') {
       nodes.push(<strong key={key}>{match[1]}</strong>)
     } else if (type === 'italic') {
@@ -437,6 +471,38 @@ function headingTone(text: string) {
   return null
 }
 
+type CitationAction = {
+  label: string
+  href: string
+  kind: 'pdf' | 'source' | 'table' | 'other'
+}
+
+function citationActionKind(label: string, href: string): CitationAction['kind'] {
+  if (/\/api\/source\/[^/]+\/table\//.test(href) || /(?:表格|可读表格)/.test(label)) return 'table'
+  if (/\/api\/source\/[^/]+\/page\//.test(href) || /(?:页来源|定位页|来源)/.test(label)) return 'source'
+  if (/\/api\/pdf_page\//.test(href) || /PDF/.test(label)) return 'pdf'
+  return 'other'
+}
+
+function parseCitationActions(item: string) {
+  const actions: CitationAction[] = []
+  const text = item.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+|\/[^)\s]*|#[^)\s]*)\)/g, (match, label, href) => {
+    if (
+      /\/api\/(?:pdf_page|source)\//.test(href) ||
+      /(?:打开PDF|PDF页|页来源|定位页|查看表格|可读表格|查看页来源)/.test(label)
+    ) {
+      actions.push({ label, href, kind: citationActionKind(label, href) })
+      return ''
+    }
+    return match
+  })
+    .replace(/[，,、\s]+$/g, '')
+    .replace(/[，,、]\s*[，,、]+/g, '，')
+    .trim()
+
+  return { text, actions }
+}
+
 function CitationBlock({ lines, blockKey }: { lines: string[]; blockKey: string }) {
   const items = lines.map((line) => line.trim()).filter(Boolean)
 
@@ -449,7 +515,33 @@ function CitationBlock({ lines, blockKey }: { lines: string[]; blockKey: string 
             key={`${blockKey}-${index}`}
             className={`chat-citation-item ${/^\[\d+\]/.test(item) ? 'chat-citation-numbered' : ''}`}
           >
-            {renderInline(item, `${blockKey}-${index}`)}
+            {(() => {
+              const parsed = parseCitationActions(item)
+              return (
+                <>
+                  <div className="chat-citation-text">
+                    {renderInline(parsed.text || item, `${blockKey}-${index}`)}
+                  </div>
+                  {parsed.actions.length > 0 && (
+                    <div className="chat-citation-actions" aria-label="来源操作">
+                      {parsed.actions.map((action, actionIndex) => (
+                        isSafeLinkHref(action.href) ? (
+                          <a
+                            key={`${blockKey}-${index}-${actionIndex}`}
+                            href={normalizeLinkHref(action.href)}
+                            target="_blank"
+                            rel="noreferrer"
+                            className={`chat-citation-action chat-citation-action-${action.kind}`}
+                          >
+                            {action.label}
+                          </a>
+                        ) : null
+                      ))}
+                    </div>
+                  )}
+                </>
+              )
+            })()}
           </div>
         )) : (
           <div className="chat-citation-item">未提供引用来源。</div>

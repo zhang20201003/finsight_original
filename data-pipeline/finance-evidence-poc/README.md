@@ -3,6 +3,35 @@
 This project builds the evidence normalization layer on top of existing PDF-to-Markdown
 artifacts produced by `pdf2md_web` style result packages.
 
+## Current FinSight Role
+
+Checked on 2026-05-29. This repository is a supporting/earlier evidence-layer POC for FinSight, not the runtime API gateway used by the current React workbench. The current production-like path is:
+
+```text
+/home/maoyd/finsight/pdf2md_web
+  -> /home/maoyd/wiki
+  -> /home/maoyd/DB
+  -> /home/maoyd/finsight/backend
+  -> /home/maoyd/finsight/finall_all_front_0516/front
+```
+
+This POC remains useful for:
+
+- evidence normalization experiments;
+- DuckDB/Parquet exports;
+- external data layer experiments with AKShare/Tushare;
+- metric canonicalization and research-readiness checks;
+- historical design references for the PostgreSQL and Wiki data layers.
+
+### Final-Round Relevance
+
+| Dimension | Contribution |
+| --- | --- |
+| Innovation | Explores evidence normalization beyond a single Markdown output, including external data and research-ready fact views. |
+| Technical Difficulty | Handles page/block/table anchors, canonical metric suggestions, validation, and external data normalization. |
+| Completion | Not required for the current UI demo, but contains runnable scripts and reports under `data/`. |
+| Business Value | Provides a path for expanding FinSight from single-report analysis to broader financial evidence infrastructure. |
+
 ## Scope
 
 - ingest existing `results/` folders without modifying source files

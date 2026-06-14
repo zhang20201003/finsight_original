@@ -1,11 +1,23 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
 import { displayLabelForPrompt } from './quickQuestions'
 
+export interface AgentAttachment {
+  id: string
+  filename: string
+  content_type: string
+  size: number
+  path: string
+  url?: string
+  kind: 'image' | 'document'
+}
+
 export interface AgentMessage {
   role: 'user' | 'assistant'
   content: string
+  createdAt?: string
   streaming?: boolean
   progress?: AgentProgress
+  attachments?: AgentAttachment[]
 }
 
 export type AgentProgressStatus = 'queued' | 'running' | 'completed' | 'error' | 'stopped'
@@ -43,6 +55,9 @@ export interface AgentChatContext {
 interface HistoryRecord {
   role: string
   content: string
+  created_at?: string | null
+  timestamp?: string | null
+  attachments?: AgentAttachment[] | null
 }
 
 export interface ChatSessionSummary {
@@ -58,6 +73,8 @@ export interface ChatSessionSummary {
 interface AgentChatSnapshot {
   messages: AgentMessage[]
   sessions: ChatSessionSummary[]
+  attachments: AgentAttachment[]
+  uploadingAttachments: boolean
   input: string
   sending: boolean
   composing: boolean
@@ -72,6 +89,8 @@ interface ActiveRunSnapshot {
   content?: string
   progress?: AgentProgress
   event_count?: number
+  started_at?: string
+  updated_at?: string
   diagnostic?: {
     scope?: 'session' | 'profile'
     profile?: string
@@ -86,12 +105,85 @@ interface ActiveRunSnapshot {
 
 type Listener = () => void
 
+function nowIso() {
+  return new Date().toISOString()
+}
+
+const MAX_ATTACHMENTS = 6
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+const MAX_DOCUMENT_ATTACHMENT_BYTES = 25 * 1024 * 1024
+const SUPPORTED_DOCUMENT_TYPES = new Set([
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/msword',
+  'text/markdown',
+  'text/x-markdown',
+  'text/plain',
+  'text/csv',
+  'application/json',
+  'application/rtf',
+  'text/rtf',
+])
+const DOCUMENT_CONTENT_TYPES_BY_EXT: Record<string, string> = {
+  pdf: 'application/pdf',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  doc: 'application/msword',
+  md: 'text/markdown',
+  markdown: 'text/markdown',
+  txt: 'text/plain',
+  csv: 'text/csv',
+  json: 'application/json',
+  rtf: 'application/rtf',
+}
+
+function extensionOf(filename: string) {
+  return (filename.split('.').pop() || '').toLowerCase()
+}
+
+function inferredContentType(file: File) {
+  return file.type || DOCUMENT_CONTENT_TYPES_BY_EXT[extensionOf(file.name)] || 'application/octet-stream'
+}
+
+function isSupportedAttachment(file: File) {
+  const type = inferredContentType(file)
+  return type.startsWith('image/') || SUPPORTED_DOCUMENT_TYPES.has(type)
+}
+
+function readFileAsDataUrl(file: File) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(reader.error || new Error('图片读取失败'))
+    reader.readAsDataURL(file)
+  })
+}
+
+function isFileSearchCommand(preview?: string | null) {
+  const text = String(preview || '').trim()
+  return /(^|\s)(rg|grep|find)\s/.test(text)
+    || text.includes('resolve_company.py')
+    || text.includes('note_detail_lookup.py')
+    || text.includes('/home/maoyd/wiki/')
+}
+
+function toolDisplayName(tool?: string | null, preview?: string | null) {
+  const name = String(tool || '').trim()
+  if (name === 'search_files') return 'Search file'
+  if (name === 'read_file') return 'Read file'
+  if (name === 'terminal' && isFileSearchCommand(preview)) return 'Search file'
+  if (name === 'execute_code') return 'Code execution'
+  if (!name) return '工具'
+  return name
+}
+
 class AgentChatStore {
   private readonly apiPrefix: string
 
   private state: AgentChatSnapshot = {
     messages: [],
     sessions: [],
+    attachments: [],
+    uploadingAttachments: false,
     input: '',
     sending: false,
     composing: false,
@@ -186,6 +278,8 @@ class AgentChatStore {
         messages: data.map((m) => ({
           role: m.role as 'user' | 'assistant',
           content: m.role === 'user' ? displayLabelForPrompt(m.content) : m.content,
+          createdAt: m.created_at || m.timestamp || undefined,
+          attachments: m.attachments || undefined,
         })),
       }))
     } catch {
@@ -201,6 +295,65 @@ class AgentChatStore {
     this.setState((prev) => ({ ...prev, composing }))
   }
 
+  uploadAttachments = async (files: FileList | File[]) => {
+    if (this.state.sending) return this.state.attachments
+    const incoming = Array.from(files).filter(Boolean)
+    if (!incoming.length) return this.state.attachments
+    const available = Math.max(0, MAX_ATTACHMENTS - this.state.attachments.length)
+    if (available <= 0) throw new Error(`每条消息最多上传 ${MAX_ATTACHMENTS} 个附件`)
+
+    const selected = incoming.slice(0, available)
+    for (const file of selected) {
+      const contentType = inferredContentType(file)
+      if (!isSupportedAttachment(file)) throw new Error('目前支持图片、PDF、Word、Markdown、TXT、CSV、JSON 和 RTF')
+      const maxBytes = contentType.startsWith('image/') ? MAX_ATTACHMENT_BYTES : MAX_DOCUMENT_ATTACHMENT_BYTES
+      if (file.size > maxBytes) {
+        const limit = Math.floor(maxBytes / 1024 / 1024)
+        throw new Error(`单个附件不能超过 ${limit}MB`)
+      }
+    }
+
+    this.setState((prev) => ({ ...prev, uploadingAttachments: true }))
+    try {
+      const payloadFiles = await Promise.all(selected.map(async (file) => ({
+        filename: file.name || 'image',
+        content_type: inferredContentType(file),
+        data_url: await readFileAsDataUrl(file),
+      })))
+      const res = await fetch('/api/chat/attachments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ files: payloadFiles }),
+      })
+      if (!res.ok) {
+        let detail = '附件上传失败'
+        try {
+          const body = await res.json()
+          detail = body.detail || body.message || detail
+        } catch {
+          /* ignore */
+        }
+        throw new Error(detail)
+      }
+      const data: { attachments?: AgentAttachment[] } = await res.json()
+      const uploaded = data.attachments || []
+      this.setState((prev) => ({
+        ...prev,
+        attachments: [...prev.attachments, ...uploaded].slice(0, MAX_ATTACHMENTS),
+      }))
+      return uploaded
+    } finally {
+      this.setState((prev) => ({ ...prev, uploadingAttachments: false }))
+    }
+  }
+
+  removeAttachment = (id: string) => {
+    this.setState((prev) => ({
+      ...prev,
+      attachments: prev.attachments.filter((item) => item.id !== id),
+    }))
+  }
+
   private appendAssistantDelta(content: string) {
     if (!content) return
     this.setState((prev) => {
@@ -213,7 +366,23 @@ class AgentChatStore {
       }
       return {
         ...prev,
-        messages: [...prev.messages, { role: 'assistant', content, streaming: true }],
+        messages: [...prev.messages, { role: 'assistant', content, createdAt: nowIso(), streaming: true }],
+      }
+    })
+  }
+
+  private replaceAssistantContent(content: string) {
+    this.setState((prev) => {
+      const last = prev.messages[prev.messages.length - 1]
+      if (last?.role === 'assistant') {
+        return {
+          ...prev,
+          messages: [...prev.messages.slice(0, -1), { ...last, content }],
+        }
+      }
+      return {
+        ...prev,
+        messages: [...prev.messages, { role: 'assistant', content, createdAt: nowIso(), streaming: true }],
       }
     })
   }
@@ -229,7 +398,7 @@ class AgentChatStore {
       }
       return {
         ...prev,
-        messages: [...prev.messages, { role: 'assistant', content: '', streaming: true, progress }],
+        messages: [...prev.messages, { role: 'assistant', content: '', createdAt: nowIso(), streaming: true, progress }],
       }
     })
   }
@@ -337,13 +506,19 @@ class AgentChatStore {
               eventName = ''
               continue
             }
+            if (eventName === 'replace' && typeof payload.content === 'string') {
+              this.replaceAssistantContent(payload.content)
+              eventName = ''
+              continue
+            }
             if (eventName === 'tool') {
+              const displayTool = toolDisplayName(payload.tool, payload.preview)
               const toolProgress: AgentProgress = {
                 status: payload.error ? 'error' : 'running',
-                title: payload.status === 'completed' ? `${payload.tool || '工具'} 执行完成` : `正在执行 ${payload.tool || '工具'}`,
+                title: payload.status === 'completed' ? `${displayTool} 执行完成` : `正在执行 ${displayTool}`,
                 detail: payload.preview || (payload.duration ? `耗时 ${payload.duration}s` : undefined),
                 source: 'tool',
-                tool: payload.tool,
+                tool: displayTool,
               }
               this.updateAssistantProgress(toolProgress)
               eventName = ''
@@ -405,7 +580,7 @@ class AgentChatStore {
             return {
               ...prev,
               loaded: true,
-              messages: [...prev.messages.filter((message) => !message.streaming), { role: 'assistant', content }],
+              messages: [...prev.messages.filter((message) => !message.streaming), { role: 'assistant', content, createdAt: nowIso() }],
             }
           })
           return
@@ -423,7 +598,7 @@ class AgentChatStore {
         loaded: true,
         messages: [
           ...prev.messages.filter((message) => !message.streaming),
-          { role: 'assistant', content: active.content || '', streaming: true },
+          { role: 'assistant', content: active.content || '', createdAt: active.started_at || nowIso(), streaming: true },
         ],
       }))
       if (active.progress) this.updateAssistantProgress(active.progress)
@@ -452,17 +627,21 @@ class AgentChatStore {
 
   sendMessage = async (text?: string, context?: AgentChatContext, displayMessage?: string) => {
     const content = (text || this.state.input).trim()
-    if (!content || this.state.sending) return
-    const visibleContent = (displayMessage || content).trim() || content
+    const attachments = [...this.state.attachments]
+    if ((!content && attachments.length === 0) || this.state.sending || this.state.uploadingAttachments) return
+    const visibleContent = (displayMessage || content).trim() || (attachments.length ? '请分析这些附件' : content)
+    const userCreatedAt = nowIso()
+    const assistantCreatedAt = nowIso()
 
     this.setState((prev) => ({
       ...prev,
       input: '',
+      attachments: [],
       sending: true,
       messages: [
         ...prev.messages,
-        { role: 'user', content: visibleContent },
-        { role: 'assistant', content: '', streaming: true, progress: { status: 'queued', title: '任务已提交', detail: '正在连接智能体', percent: 0, source: 'runtime' } },
+        { role: 'user', content: visibleContent, createdAt: userCreatedAt, attachments },
+        { role: 'assistant', content: '', createdAt: assistantCreatedAt, streaming: true, progress: { status: 'queued', title: '任务已提交', detail: '正在连接智能体', percent: 0, source: 'runtime' } },
       ],
     }))
     const abort = new AbortController()
@@ -472,7 +651,7 @@ class AgentChatStore {
       const res = await fetch(`${this.apiPrefix}/chat/stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-        body: JSON.stringify({ message: content, display_message: visibleContent, context }),
+        body: JSON.stringify({ message: content || visibleContent, display_message: visibleContent, context, attachments }),
         signal: abort.signal,
       })
 
@@ -553,10 +732,14 @@ export function useAgentChat(apiPrefix: string) {
   const stop = useCallback(() => store.stop(), [store])
   const setInput = useCallback((value: string) => store.setInput(value), [store])
   const setComposing = useCallback((value: boolean) => store.setComposing(value), [store])
+  const uploadAttachments = useCallback((files: FileList | File[]) => store.uploadAttachments(files), [store])
+  const removeAttachment = useCallback((id: string) => store.removeAttachment(id), [store])
 
   return {
     messages: snapshot.messages,
     sessions: snapshot.sessions,
+    attachments: snapshot.attachments,
+    uploadingAttachments: snapshot.uploadingAttachments,
     input: snapshot.input,
     setInput,
     sending: snapshot.sending,
@@ -569,5 +752,7 @@ export function useAgentChat(apiPrefix: string) {
     switchSession,
     clearChat,
     stop,
+    uploadAttachments,
+    removeAttachment,
   }
 }

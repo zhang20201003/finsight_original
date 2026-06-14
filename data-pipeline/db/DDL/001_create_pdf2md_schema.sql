@@ -674,6 +674,67 @@ COMMENT ON COLUMN pdf2md.company_filings.raw IS '披露文件来源原始 JSON�
 COMMENT ON COLUMN pdf2md.company_filings.created_at IS '披露文件记录创建时间。';
 COMMENT ON COLUMN pdf2md.company_filings.updated_at IS '披露文件记录更新时间。';
 
+CREATE TABLE IF NOT EXISTS pdf2md.non_a_share_companies (
+    non_a_share_company_id TEXT PRIMARY KEY,
+    company_id TEXT UNIQUE REFERENCES pdf2md.companies(company_id) ON DELETE CASCADE,
+    display_name TEXT NOT NULL,
+    legal_name TEXT,
+    market TEXT,
+    exchange TEXT,
+    security_code TEXT,
+    synthetic_code TEXT,
+    identity_kind TEXT NOT NULL DEFAULT 'non_a_share',
+    identity_route TEXT,
+    aliases JSONB NOT NULL DEFAULT '[]'::jsonb,
+    raw JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+COMMENT ON TABLE pdf2md.non_a_share_companies IS '非 A 股主体主数据表。用于存储海外公司、泛主体或 synthetic code 主体；A 股查询不得依赖本表，也不得把 synthetic code 写入 companies.stock_code。';
+COMMENT ON COLUMN pdf2md.non_a_share_companies.non_a_share_company_id IS '非 A 股主体主键，通常沿用 wiki company_id，如 GENBASF-BASF。';
+COMMENT ON COLUMN pdf2md.non_a_share_companies.company_id IS '兼容 documents/parse_runs 外键链路的 companies.company_id；对应 companies.stock_code 必须为空。';
+COMMENT ON COLUMN pdf2md.non_a_share_companies.display_name IS '展示名称或简称。';
+COMMENT ON COLUMN pdf2md.non_a_share_companies.legal_name IS '法定名称或全称。';
+COMMENT ON COLUMN pdf2md.non_a_share_companies.market IS '市场或国家/地区标识，如 HK、US、GENERIC；未知可为空。';
+COMMENT ON COLUMN pdf2md.non_a_share_companies.exchange IS '交易所或来源类型；通用主体可为 GENERIC。';
+COMMENT ON COLUMN pdf2md.non_a_share_companies.security_code IS '真实证券代码或外部代码；没有真实证券代码时为空。';
+COMMENT ON COLUMN pdf2md.non_a_share_companies.synthetic_code IS '内部 synthetic code，如 GENBASF；不得写入 companies.stock_code。';
+COMMENT ON COLUMN pdf2md.non_a_share_companies.identity_kind IS '身份类型，如 non_a_share、generic_subject。';
+COMMENT ON COLUMN pdf2md.non_a_share_companies.identity_route IS '身份路由说明，如 generic_non_a_share_wiki_import。';
+COMMENT ON COLUMN pdf2md.non_a_share_companies.aliases IS '别名数组。';
+COMMENT ON COLUMN pdf2md.non_a_share_companies.raw IS '非 A 股主体来源原始 JSON。';
+
+CREATE TABLE IF NOT EXISTS pdf2md.non_a_share_company_filings (
+    non_a_share_filing_id TEXT PRIMARY KEY,
+    non_a_share_company_id TEXT NOT NULL REFERENCES pdf2md.non_a_share_companies(non_a_share_company_id) ON DELETE CASCADE,
+    filing_id TEXT UNIQUE REFERENCES pdf2md.company_filings(filing_id) ON DELETE CASCADE,
+    task_id TEXT UNIQUE REFERENCES pdf2md.documents(task_id) ON DELETE SET NULL,
+    report_year INTEGER,
+    report_period TEXT,
+    report_type TEXT,
+    title TEXT,
+    source_url TEXT,
+    pdf_path TEXT,
+    is_latest BOOLEAN NOT NULL DEFAULT false,
+    raw JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+COMMENT ON TABLE pdf2md.non_a_share_company_filings IS '非 A 股披露文件表。与 company_filings 保持兼容引用，但作为非 A 股主体的主查询入口。';
+COMMENT ON COLUMN pdf2md.non_a_share_company_filings.non_a_share_filing_id IS '非 A 股披露文件主键。';
+COMMENT ON COLUMN pdf2md.non_a_share_company_filings.non_a_share_company_id IS '关联 non_a_share_companies。';
+COMMENT ON COLUMN pdf2md.non_a_share_company_filings.filing_id IS '兼容 company_filings 主键，用于 parse_runs/documents 链路。';
+COMMENT ON COLUMN pdf2md.non_a_share_company_filings.task_id IS '关联解析任务。';
+
+CREATE INDEX IF NOT EXISTS idx_non_a_share_companies_market
+    ON pdf2md.non_a_share_companies(market, exchange);
+CREATE INDEX IF NOT EXISTS idx_non_a_share_companies_security
+    ON pdf2md.non_a_share_companies(security_code);
+CREATE INDEX IF NOT EXISTS idx_non_a_share_filings_company_year
+    ON pdf2md.non_a_share_company_filings(non_a_share_company_id, report_year DESC, report_type);
+
 CREATE TABLE IF NOT EXISTS pdf2md.parse_runs (
     parse_run_id TEXT PRIMARY KEY,
     task_id TEXT UNIQUE REFERENCES pdf2md.documents(task_id) ON DELETE CASCADE,
@@ -863,6 +924,8 @@ CREATE TABLE IF NOT EXISTS pdf2md.generated_reports (
     generated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     raw JSONB NOT NULL DEFAULT '{}'::jsonb
 );
+
+ALTER TABLE pdf2md.generated_reports ADD COLUMN IF NOT EXISTS archive_path TEXT;
 
 COMMENT ON TABLE pdf2md.generated_reports IS '生成报告主表。保存智能体生成的研报/经营分析/财务摘要报告及模型、提示词版本。';
 COMMENT ON COLUMN pdf2md.generated_reports.report_id IS '生成报告主键。';
@@ -1058,6 +1121,127 @@ CREATE INDEX IF NOT EXISTS idx_gold_financial_lookup ON pdf2md.gold_financial_it
 CREATE INDEX IF NOT EXISTS idx_eval_results_metric ON pdf2md.evaluation_results(metric_name);
 CREATE INDEX IF NOT EXISTS idx_fin_items_company_ext ON pdf2md.financial_statement_items(company_id, report_year, canonical_name, period_key);
 CREATE INDEX IF NOT EXISTS idx_fin_metrics_company_ext ON pdf2md.financial_key_metrics(company_id, canonical_name, period_key);
+
+-- ---------------------------------------------------------------------------
+-- 财务项目增强/标准化层：只追加派生字段，不覆盖 PDF 原始事实。
+-- 来源：pdf2md_fix_20260521 实验库的弱归一化结构。
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS pdf2md.financial_normalization_rules (
+    rule_id TEXT PRIMARY KEY,
+    rule_type TEXT NOT NULL,
+    rule_version TEXT NOT NULL DEFAULT 'weak-v1-20260521',
+    description TEXT NOT NULL,
+    preserves_raw_value BOOLEAN NOT NULL DEFAULT true,
+    confidence_default TEXT,
+    notes TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+COMMENT ON TABLE pdf2md.financial_normalization_rules IS '财务派生层归一化规则登记表。用于说明单位、期间、语义标签等派生字段如何得到；规则只追加解释，不覆盖 PDF 原始事实。';
+
+INSERT INTO pdf2md.financial_normalization_rules (
+    rule_id, rule_type, rule_version, description, preserves_raw_value, confidence_default, notes
+) VALUES
+    ('canonical_import_fallback', 'canonical', 'weak-v1-20260521', 'canonical_name 由入库脚本 fallback 映射得到。', true, 'medium', '作为弱语义标签，不视为 PDF 原文。'),
+    ('canonical_source_json', 'canonical', 'weak-v1-20260521', 'canonical_name 来自原始 raw_item JSON。', true, 'high', '作为语义标签，不替换 item_name_raw。'),
+    ('canonical_unmapped', 'canonical', 'weak-v1-20260521', '未找到 canonical_name。', true, 'none', '跨公司分析时需谨慎。'),
+    ('period_annual_year_to_range', 'period', 'weak-v1-20260521', '利润表/现金流量表 period_key_raw 为 YYYY，且 report_period=FY，派生年度期间 YYYY-01-01 至 YYYY-12-31。', true, 'high', '原始 period_key_raw 保留。'),
+    ('period_balance_date_identity', 'period', 'weak-v1-20260521', '资产负债表 period_key_raw 为 YYYY-MM-DD，作为时点 period_end_date。', true, 'high', '原始 period_key_raw 保留。'),
+    ('period_unparsed', 'period', 'weak-v1-20260521', '期间无法按当前规则解析，只保留原始 period_key_raw。', true, 'low', '后续可补充季度/半年报规则。'),
+    ('unit_cny_thousand_to_cny', 'unit', 'weak-v1-20260521', '原始单位包含人民币千元，标准单位为元，scale=1000；标准化值优先由 raw_value 解析后换算，避免 value 已预缩放时二次放大。', true, 'high', '保留 unit_raw、raw_value 和 value_extracted；value_standardized 是派生值。'),
+    ('unit_cny_yuan_identity', 'unit', 'weak-v1-20260521', '原始单位为元，标准单位仍为元，scale=1。', true, 'high', '保留 unit_raw 和 value_extracted。'),
+    ('unit_per_share_identity', 'unit', 'weak-v1-20260521', '原始单位为元/股，标准单位仍为元/股，scale=1。', true, 'high', '每股指标不与金额指标混合比较。'),
+    ('unit_raw_missing', 'unit', 'weak-v1-20260521', '原始单位为空，暂不生成标准化金额。', true, 'none', '需要回看 PDF 或表格上下文后才能确认。'),
+    ('unit_unmapped', 'unit', 'weak-v1-20260521', '原始单位非空但未纳入当前规则，暂不生成标准化金额。', true, 'low', '避免误换算。')
+ON CONFLICT (rule_id) DO UPDATE SET
+    rule_type = EXCLUDED.rule_type,
+    rule_version = EXCLUDED.rule_version,
+    description = EXCLUDED.description,
+    preserves_raw_value = EXCLUDED.preserves_raw_value,
+    confidence_default = EXCLUDED.confidence_default,
+    notes = EXCLUDED.notes;
+
+CREATE TABLE IF NOT EXISTS pdf2md.financial_items_enriched (
+    enriched_id TEXT PRIMARY KEY,
+    source_table TEXT NOT NULL,
+    task_id TEXT NOT NULL REFERENCES pdf2md.documents(task_id) ON DELETE CASCADE,
+    statement_id TEXT NOT NULL,
+    item_index INTEGER NOT NULL,
+    period_key_raw TEXT NOT NULL,
+    company_id TEXT,
+    stock_code TEXT,
+    stock_name TEXT,
+    exchange TEXT,
+    industry TEXT,
+    identity_kind TEXT,
+    market TEXT,
+    security_code TEXT,
+    synthetic_code TEXT,
+    filing_id TEXT,
+    parse_run_id TEXT,
+    report_year INTEGER,
+    report_period TEXT,
+    statement_type TEXT NOT NULL,
+    statement_name TEXT,
+    scope TEXT,
+    scope_name TEXT,
+    item_name_raw TEXT,
+    canonical_label TEXT,
+    canonical_source TEXT NOT NULL,
+    canonical_rule_id TEXT REFERENCES pdf2md.financial_normalization_rules(rule_id),
+    metric_family TEXT,
+    metric_family_rule_id TEXT,
+    value_extracted NUMERIC,
+    raw_value TEXT,
+    unit_raw TEXT,
+    currency TEXT,
+    unit_standardized TEXT,
+    unit_scale NUMERIC,
+    unit_rule_id TEXT REFERENCES pdf2md.financial_normalization_rules(rule_id),
+    value_standardized NUMERIC,
+    period_type TEXT,
+    period_start_date DATE,
+    period_end_date DATE,
+    period_rule_id TEXT REFERENCES pdf2md.financial_normalization_rules(rule_id),
+    source_page_number INTEGER,
+    source_table_index INTEGER,
+    source_bbox JSONB,
+    source JSONB NOT NULL DEFAULT '{}'::jsonb,
+    source_heading TEXT,
+    source_preview TEXT,
+    raw_item JSONB NOT NULL DEFAULT '{}'::jsonb,
+    normalization_confidence TEXT NOT NULL DEFAULT 'low',
+    quality_flags JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (source_table, task_id, statement_id, item_index, period_key_raw)
+);
+
+ALTER TABLE pdf2md.financial_items_enriched ADD COLUMN IF NOT EXISTS identity_kind TEXT;
+ALTER TABLE pdf2md.financial_items_enriched ADD COLUMN IF NOT EXISTS market TEXT;
+ALTER TABLE pdf2md.financial_items_enriched ADD COLUMN IF NOT EXISTS security_code TEXT;
+ALTER TABLE pdf2md.financial_items_enriched ADD COLUMN IF NOT EXISTS synthetic_code TEXT;
+
+COMMENT ON TABLE pdf2md.financial_items_enriched IS '三大财务表的只追加派生层。保留 PDF 原始科目、原始值、原始单位和原始期间，同时附加可解释、可回溯的弱归一化字段；不覆盖原始事实表。';
+COMMENT ON COLUMN pdf2md.financial_items_enriched.period_key_raw IS '原始期间键，保持来源写法不变。';
+COMMENT ON COLUMN pdf2md.financial_items_enriched.item_name_raw IS 'PDF/解析结果中的原始财务科目名称，报告引用应优先展示该字段。';
+COMMENT ON COLUMN pdf2md.financial_items_enriched.canonical_label IS '语义标签，可来自原始 JSON 或入库 fallback；不能替代 item_name_raw。';
+COMMENT ON COLUMN pdf2md.financial_items_enriched.value_extracted IS '原始抽取数值，未做单位换算。';
+COMMENT ON COLUMN pdf2md.financial_items_enriched.value_standardized IS '派生标准化数值，仅在单位规则可信时填充。';
+COMMENT ON COLUMN pdf2md.financial_items_enriched.quality_flags IS '派生层质量标记，如 unit_missing、canonical_fallback、period_unparsed。';
+COMMENT ON COLUMN pdf2md.financial_items_enriched.identity_kind IS '主体身份类型：A 股为 a_share；非 A 股继承 non_a_share_companies.identity_kind。';
+COMMENT ON COLUMN pdf2md.financial_items_enriched.market IS '非 A 股市场/地区标识；A 股通常为空。';
+COMMENT ON COLUMN pdf2md.financial_items_enriched.security_code IS '非 A 股真实证券代码或外部代码；没有则为空。';
+COMMENT ON COLUMN pdf2md.financial_items_enriched.synthetic_code IS '非 A 股内部 synthetic code；不得用于 A 股 stock_code 维度。';
+
+CREATE INDEX IF NOT EXISTS idx_fin_items_enriched_lookup
+    ON pdf2md.financial_items_enriched(stock_code, report_year, statement_type, scope, canonical_label, period_end_date);
+CREATE INDEX IF NOT EXISTS idx_fin_items_enriched_raw_name
+    ON pdf2md.financial_items_enriched(stock_code, report_year, statement_type, item_name_raw);
+CREATE INDEX IF NOT EXISTS idx_fin_items_enriched_source
+    ON pdf2md.financial_items_enriched(task_id, source_table_index, source_page_number);
+CREATE INDEX IF NOT EXISTS idx_fin_items_enriched_flags_gin
+    ON pdf2md.financial_items_enriched USING GIN (quality_flags);
 
 -- ---------------------------------------------------------------------------
 -- 中文注释补齐段：覆盖所有表和字段，便于 psql/pgAdmin/DataGrip 查看元数据说明。

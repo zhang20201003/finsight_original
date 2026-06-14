@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 
-QUALITY_SCHEMA_VERSION = 10
+QUALITY_SCHEMA_VERSION = 11
 
 KEY_SECTIONS = [
     "重要提示",

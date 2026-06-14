@@ -55,8 +55,8 @@
 - 模型：`kimi-for-coding`
 - Provider：`kimi-coding`
 - 默认知识库：`/home/maoyd/wiki`
-- 当前 wiki 工作集：以 `_meta/company_catalog.json` 为准（撰写时为 10 家 A 股上市公司，主要为 2025 年报）
-- PostgreSQL：`127.0.0.1:5432 / pdf2md_fix_20260521 / schema pdf2md`
+- 当前 wiki 工作集：以 `/home/maoyd/wiki/_meta/company_catalog.json` 实时内容为准，不维护静态公司数量
+- PostgreSQL：`127.0.0.1:5432 / ai_platform / schema pdf2md`
 - 本地查询 API：`http://127.0.0.1:18888/query`
 
 ## 核心定位
@@ -113,7 +113,7 @@ wiki 的 `metrics/*.json` 是归一化主数据。若数据库数据与 wiki 冲
 ```text
 Host: 127.0.0.1
 Port: 5432
-Database: pdf2md_fix_20260521
+Database: ai_platform
 Schema: pdf2md
 User: dgx
 ```

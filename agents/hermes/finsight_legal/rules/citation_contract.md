@@ -51,11 +51,12 @@
 
 ## 检索流程纪律
 
-1. **必须**优先使用 hybrid_search，而非简单 search 或本地 read_file：
-   `FinSight_legal hybrid_search "<查询>" --top-k 12`
+1. **必须**优先使用本机 Milvus 混合检索 CLI，而非简单 search 或本地 read_file：
+   `/home/maoyd/.hermes/profiles/finsight_legal/FinSight_legal hybrid_search "<查询>" --top-k 12`
 2. 复杂问题应分多次检索不同关键词，综合结果。
-3. 涉及具体条款时，查询中包含"第X条"以触发精确条款匹配。
+3. 涉及具体条款时，在查询词中带法规名称、条号和主题复检；必要时用 `search` 补充。
 4. Milvus 检索结果与记忆冲突时，**以 Milvus 为准**，并在意见中标注差异。
+5. `hybrid_search` 不可用或检索结果不足时，使用更窄关键词、`search` 或本地源文件读取作为辅助手段，并标注检索局限。
 
 ## 输出前自检
 

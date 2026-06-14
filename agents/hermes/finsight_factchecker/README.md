@@ -54,7 +54,7 @@ FinSight_factchecker 是 FinSight 系列里的事实核查智能体，负责对 
 | Canonical CLI | `scripts/factcheck_cli.py` |
 | 兼容入口 | `scripts/factcheck_engine.py` |
 | Wiki 数据目录 | `/home/maoyd/wiki` |
-| PostgreSQL | `127.0.0.1:5432 / pdf2md_fix_20260521 / pdf2md` |
+| PostgreSQL | `127.0.0.1:5432 / ai_platform / pdf2md` |
 
 注意：`.env` 中包含本地数据库和模型访问凭据，不要提交到公开仓库，不要粘贴到外部系统。
 
@@ -174,7 +174,7 @@ reports/<report_id>/document_full.json
 ```text
 host=127.0.0.1
 port=5432
-database=pdf2md_fix_20260521
+database=ai_platform
 schema=pdf2md
 ```
 
@@ -491,7 +491,7 @@ nc -vz 127.0.0.1 5432
 ```text
 DB_HOST=127.0.0.1
 DB_PORT=5432
-DB_NAME=pdf2md_fix_20260521
+DB_NAME=ai_platform
 DB_USER=dgx
 DB_SCHEMA=pdf2md
 ```

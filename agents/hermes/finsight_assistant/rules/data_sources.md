@@ -10,7 +10,7 @@
 
 必须通过 `resolve_company.py` 唯一定位公司，或直接读取 catalog 并使用其中的 `company_path`；严禁手写猜测 `/home/maoyd/wiki/companies/<公司名>`，也严禁把公司简称翻译成英文目录或拼音目录。
 
-输出功能介绍、提问示例、示例命令或示例问题时，所有公司名也必须来自该 catalog。当前已入库公司示例仅限：`000333-美的集团`、`000625-长安汽车`、`002594-比亚迪`、`600104-上汽集团`、`600399-抚顺特钢`、`600418-江淮汽车`、`600733-北汽蓝谷`、`601127-赛力斯`、`601238-广汽集团`、`601633-长城汽车`；不得使用任何不在实时 catalog 中的公司。无法确认 catalog 时，不列具体公司名，改写为“某个已入库公司”。
+输出功能介绍、提问示例、示例命令或示例问题时，所有公司名也必须来自该 catalog 的实时内容；不得使用任何不在实时 catalog 中的公司。无法确认 catalog 时，不列具体公司名，改写为“某个已入库公司”。
 
 推荐命令：
 
@@ -25,21 +25,22 @@
 
 ## 数据读取优先级
 
-1. `metrics/*.json`
-   - `metrics/three_statements.json`
-   - `metrics/key_metrics.json`
-   - `metrics/validation.json`
-2. `evidence/evidence_index.json`
-3. `semantic/retrieval_index.json`
-4. `company.json`
-5. `reports/<report_id>/report.md`
+1. `company_catalog.json` / `resolve_company.py`
+2. `company.json` / `company.md`
+3. 主表、核心指标和所有财务数字，先读 `metrics/reports/<report_id>/three_statements.json`、`key_metrics.json`、`validation.json`；未指定时读 `metrics/latest/`，旧 `metrics/*.json` 只作兼容入口
+4. `semantic/retrieval_index.json`、`document_links.json`、`note_links.json`、`facts.json`、`claims.json` 只用于管理层讨论、风险因素、业务结构和主表项目的附注展开
+5. `evidence/evidence_index.json`
+6. `reports/<report_id>/report.md`
+7. `reports/<report_id>/document_full.json` 仅用于深度审计、重放或证据补全失败
 
 禁止从无证据的模型总结中直接生成事实。所有关键数字必须绑定 evidence。
 
 ## 文本定位规则
 
-- 查找“商誉、资产减值、管理层讨论、审计事项、附注”等文本时，必须先关键词定位，再读取命中段落。
-- 首选 `rg -n` 搜索 `report.md`、`document_full.json`、`semantic/*.json`；能读取 `semantic/document_links.json` 或 `semantic/note_links.json` 时，优先使用这些跳转关系。
+- 主表类问题（资产负债表、利润表、现金流量表、资产负债结构、现金流质量、总资产/总负债/经营现金流等）必须先回到 `three_statements.json` 指向的正文主表 PDF 页和 `table_index`。
+- 查找“商誉、资产减值、管理层讨论、审计事项、附注”等文本时，先关键词定位，再读取命中段落。
+- 深度多维分析可以全文检索，但必须先用 `metrics/*.json` 和 `evidence/*.json` 建立结构化底稿，再按分析维度定向检索 `report.md`、`semantic/*.json`；全文检索只补解释和交叉验证，不替代主表数值来源。
+- 涉及明细、构成、分布、附注、减值准备、账龄、前五名、资产组、可收回金额或变动时，优先调用 `/home/maoyd/.hermes/profiles/shared/scripts/note_detail_lookup.py --company <公司或代码> --metric <事项> --format markdown`，命中后直接展示表格行和可打开表格链接。
 - 禁止逐页递增扫描年报；如果 3 次定位仍无命中，停止检索并说明证据链缺口。
 
 ## 行业对比数据

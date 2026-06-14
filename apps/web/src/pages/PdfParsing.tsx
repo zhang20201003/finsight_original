@@ -29,6 +29,27 @@ interface DownloadedPdf {
   url: string
 }
 
+function isMobileParseViewport() {
+  if (typeof window === 'undefined') return false
+  const ua = window.navigator.userAgent || ''
+  return window.matchMedia('(max-width: 767px), (pointer: coarse)').matches || /MicroMessenger|Mobi|Android|iPhone|iPad/i.test(ua)
+}
+
+async function readJsonResponse<T = any>(response: Response): Promise<T> {
+  const text = await response.text()
+  const trimmed = text.trim()
+  if (!trimmed) return {} as T
+  try {
+    return JSON.parse(trimmed) as T
+  } catch {
+    const preview = trimmed.replace(/\s+/g, ' ').slice(0, 120)
+    if (/^<!doctype html/i.test(trimmed) || /^<html[\s>]/i.test(trimmed)) {
+      throw new Error(`接口返回了 HTML 页面，未命中后端 API（HTTP ${response.status}）。请检查 /api 代理或后端 10081。`)
+    }
+    throw new Error(`接口返回非 JSON 内容（HTTP ${response.status}）：${preview}`)
+  }
+}
+
 /* ── CSS (matches original index.html styles) ── */
 const CSS = `
 .pdf-drop-zone{border:1.5px dashed #d8e1ef;border-radius:18px;padding:42px 24px;text-align:center;cursor:pointer;transition:all .2s;background:linear-gradient(180deg,#fff,#fbfdff);box-shadow:inset 0 1px 0 rgba(255,255,255,.8)}
@@ -37,12 +58,16 @@ const CSS = `
 .pdf-source-choice-head{display:flex;align-items:flex-end;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:14px}
 .pdf-source-choice-head h3{margin:0;font-size:1rem;color:#0f172a}
 .pdf-source-choice-head p{margin:4px 0 0;color:#64748b;font-size:.88rem;line-height:1.5}
-.pdf-download-search{display:flex;align-items:center;gap:8px;min-width:min(100%,360px);width:100%}
-.pdf-download-search label{position:relative;display:block;flex:1;min-width:200px}
-.pdf-download-search svg{position:absolute;left:12px;top:50%;transform:translateY(-50%);color:#64748b}
-.pdf-download-search input{width:100%;height:42px;border:1px solid #e2e8f0;border-radius:12px;background:#fff;padding:0 12px 0 38px;color:#0f172a;font:inherit;font-size:.9rem;outline:none}
+.pdf-health-strip{display:inline-flex;align-items:center;gap:8px;border:1px solid #d8e1ef;border-radius:16px;background:rgba(255,255,255,.78);padding:7px 8px;box-shadow:0 8px 22px rgba(15,23,42,.035)}
+.pdf-health-label{display:inline-flex;align-items:center;min-height:30px;padding:0 8px;color:#64748b;font-size:.78rem;font-weight:800;white-space:nowrap}
+.pdf-download-search{display:grid;grid-template-columns:minmax(260px,1fr) auto auto;align-items:center;gap:10px;width:100%;border:1px solid #e2e8f0;border-radius:16px;background:#f8fafc;padding:10px;box-shadow:inset 0 1px 0 rgba(255,255,255,.74)}
+.pdf-download-search label{position:relative;display:block;min-width:0}
+.pdf-download-search label > svg{position:absolute;left:12px;top:50%;transform:translateY(-50%);color:#64748b}
+.pdf-download-search input{width:100%;height:44px;border:1px solid #d8e1ef;border-radius:12px;background:#fff;padding:0 12px 0 38px;color:#0f172a;font:inherit;font-size:.9rem;outline:none;box-shadow:0 1px 0 rgba(15,23,42,.02)}
 .pdf-download-search input:focus{border-color:#2563eb;background:#fff;box-shadow:0 0 0 3px rgba(37,99,235,.1)}
-.pdf-icon-btn{display:inline-flex;align-items:center;justify-content:center;width:42px;height:42px;border:1px solid #e2e8f0;border-radius:12px;background:#fff;color:#334155;cursor:pointer;transition:all .15s}
+.pdf-download-count{display:inline-flex;align-items:center;justify-content:center;min-height:44px;border:1px solid #bfdbfe;border-radius:999px;background:#eff6ff;color:#1d4ed8;padding:0 12px;font-size:.78rem;font-weight:800;white-space:nowrap}
+.pdf-icon-btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-width:88px;height:44px;border:1px solid #d8e1ef;border-radius:12px;background:#fff;color:#334155;padding:0 12px;font:inherit;font-size:.84rem;font-weight:800;cursor:pointer;transition:all .15s;white-space:nowrap}
+.pdf-icon-btn svg{position:static;transform:none;color:currentColor}
 .pdf-icon-btn:hover{border-color:#2563eb;color:#2563eb;background:#eff6ff}
 .pdf-icon-btn:disabled{opacity:.55;cursor:not-allowed}
 .pdf-download-list{display:grid;gap:8px;max-height:310px;overflow:auto;scrollbar-gutter:stable}
@@ -72,20 +97,24 @@ const CSS = `
 .pdf-status-badge.failed,.pdf-status-badge.error{border-color:rgba(220,38,38,.18);background:rgba(220,38,38,.075);color:#b91c1c}
 .pdf-log{max-height:240px;overflow-y:auto;border:1px solid #e2e8f0;border-radius:14px;padding:12px;background:#fbfdff;font-family:"SF Mono",Monaco,"Cascadia Code",monospace;font-size:.82rem;line-height:1.6}
 .pdf-md-preview{background:#ffffff;color:#0f172a;border:1px solid #e2e8f0;border-radius:16px;padding:16px;font-family:"JetBrains Mono","SF Mono",Monaco,"Cascadia Code",monospace;font-size:.9rem;line-height:1.7;max-height:500px;overflow:auto;white-space:normal;word-break:break-word;box-shadow:0 8px 24px rgba(15,23,42,.04)}
-.pdf-md-header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:14px}
+.pdf-md-header{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:20px;margin-bottom:16px}
 .pdf-md-heading{display:grid;gap:4px;min-width:0}
 .pdf-md-heading h3{margin:0;font-size:1rem;font-weight:750;color:#0f172a}
 .pdf-md-heading p{margin:0;color:#64748b;font-size:.82rem;line-height:1.45}
-.pdf-md-actions{display:flex;align-items:stretch;justify-content:flex-end;gap:8px;min-width:0}
-.pdf-md-action{display:inline-flex;align-items:center;gap:8px;min-height:48px;border:1px solid #d8e1ef;border-radius:16px;background:rgba(255,255,255,.88);color:#1e293b;padding:8px 12px;text-decoration:none;box-shadow:0 8px 20px rgba(15,23,42,.045);transition:transform .16s ease,border-color .16s ease,background .16s ease,box-shadow .16s ease;touch-action:manipulation}
-.pdf-md-action:hover{border-color:#bfdbfe;background:#f8fbff;box-shadow:0 12px 24px rgba(37,99,235,.08);transform:translateY(-1px)}
+.pdf-md-actions{display:flex;align-items:end;justify-content:flex-end;gap:14px;min-width:min(100%,680px)}
+.pdf-md-action-group{display:grid;gap:6px;min-width:0}
+.pdf-md-action-label{color:#64748b;font-size:.72rem;font-weight:800;line-height:1;white-space:nowrap}
+.pdf-md-action-row{display:flex;align-items:center;gap:6px;border:1px solid #d8e1ef;border-radius:16px;background:#f8fafc;padding:4px;box-shadow:0 8px 20px rgba(15,23,42,.04)}
+.pdf-md-action{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:40px;border:1px solid transparent;border-radius:12px;background:transparent;color:#1e293b;padding:0 12px;text-decoration:none;transition:border-color .16s ease,background .16s ease,color .16s ease,box-shadow .16s ease;touch-action:manipulation;white-space:nowrap}
+.pdf-md-action:hover{border-color:#bfdbfe;background:#fff;color:#1d4ed8;box-shadow:0 8px 18px rgba(37,99,235,.08)}
 .pdf-md-action svg{flex:0 0 auto;color:#2563eb}
-.pdf-md-action span{display:flex;flex-direction:column;align-items:flex-start;gap:1px;min-width:0;line-height:1.15}
-.pdf-md-action b{font-size:.88rem;font-weight:800;white-space:nowrap}
-.pdf-md-action small{font-size:.7rem;font-weight:700;color:#64748b;white-space:nowrap}
-.pdf-md-action-primary{border-color:rgba(37,99,235,.34);background:linear-gradient(135deg,#0071e3,#33a4ff);color:#fff;box-shadow:0 12px 26px rgba(0,113,227,.2)}
-.pdf-md-action-primary svg,.pdf-md-action-primary small{color:rgba(255,255,255,.86)}
-.pdf-md-action-primary:hover{border-color:rgba(37,99,235,.45);background:linear-gradient(135deg,#0066d6,#2196f3);box-shadow:0 14px 28px rgba(0,113,227,.25)}
+.pdf-md-action span{display:inline-flex;align-items:center;gap:6px;min-width:0;line-height:1.1}
+.pdf-md-action b{font-size:.86rem;font-weight:800;white-space:nowrap}
+.pdf-md-action small{display:inline-flex;align-items:center;border-left:1px solid #d8e1ef;padding-left:6px;font-size:.72rem;font-weight:750;color:#64748b;white-space:nowrap}
+.pdf-md-action-primary{border-color:#2563eb;background:#2563eb;color:#fff;box-shadow:0 8px 18px rgba(37,99,235,.18)}
+.pdf-md-action-primary svg,.pdf-md-action-primary small{color:rgba(255,255,255,.88)}
+.pdf-md-action-primary small{border-left-color:rgba(255,255,255,.28)}
+.pdf-md-action-primary:hover{border-color:#1d4ed8;background:#1d4ed8;color:#fff;box-shadow:0 10px 22px rgba(37,99,235,.24)}
 .pdf-md-line{display:grid;grid-template-columns:56px minmax(0,1fr);gap:12px;min-height:22px;border-radius:4px}
 .pdf-md-line.focus{background:rgba(37,99,235,.35);outline:1px solid rgba(96,165,250,.8)}
 .pdf-md-line-no{color:#7d8590;text-align:right;user-select:none;font-variant-numeric:tabular-nums}
@@ -200,6 +229,12 @@ const CSS = `
 .pdf-task-delete:hover{background:#ffe4e6}
 .pdf-task-action{border:1px solid #cbd5e1;background:#fff;color:#334155;border-radius:999px;padding:5px 10px;font-size:.78rem;cursor:pointer}
 .pdf-task-action:hover{background:#f1f5f9}
+.pdf-task-action.primary{border-color:#2563eb;background:#2563eb;color:#fff}
+.pdf-task-action.primary:hover{background:#1d4ed8}
+.pdf-mobile-only-action{display:none}
+.pdf-mobile-result-gate{display:grid;gap:12px;border:1px solid rgba(37,99,235,.18);background:linear-gradient(180deg,#eff6ff,#fff);border-radius:18px;padding:16px;box-shadow:0 8px 22px rgba(37,99,235,.06)}
+.pdf-mobile-result-gate h3{margin:0;font-size:1rem;font-weight:750;color:#0f172a}
+.pdf-mobile-result-gate p{margin:0;color:#64748b;font-size:.88rem;line-height:1.55}
 .pdf-page-reading-view{padding:12px;display:grid;gap:10px;min-width:0;max-width:100%}
 .pdf-page-reading-summary{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;border:1px solid #e2e8f0;border-radius:8px;background:#f8fafc}
 .pdf-page-reading-summary strong{display:block;color:#2563eb;font-size:1rem}
@@ -222,8 +257,11 @@ const CSS = `
   .pdf-stage{padding:16px}
   .pdf-source-choice{padding:14px}
   .pdf-source-choice-head{align-items:flex-start}
-  .pdf-download-search{flex-wrap:wrap;min-width:0}
-  .pdf-download-search label{min-width:0}
+  .pdf-health-strip{width:100%;justify-content:flex-start;overflow-x:auto}
+  .pdf-download-search{grid-template-columns:1fr auto}
+  .pdf-download-search label{grid-column:1/-1}
+  .pdf-download-count{justify-content:flex-start;min-width:0}
+  .pdf-icon-btn{min-width:92px}
   .pdf-artifact-row,.pdf-download-item{grid-template-columns:1fr}
   .pdf-download-item{gap:10px}
   .pdf-artifact-actions,.pdf-download-actions{justify-content:flex-start}
@@ -247,12 +285,14 @@ const CSS = `
   .pdf-task-item{flex-direction:column;align-items:flex-start;gap:10px}
   .pdf-task-item .task-name{width:100%;word-break:break-word}
   .pdf-task-item .task-meta{width:100%;justify-content:flex-start}
+  .pdf-mobile-only-action{display:inline-flex}
   .pdf-page-reading-summary{flex-direction:column;align-items:flex-start}
-  .pdf-md-header{flex-direction:column;gap:12px}
-  .pdf-md-actions{width:100%;justify-content:flex-start;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;padding:2px 2px 8px;margin:0 -2px}
+  .pdf-md-header{grid-template-columns:1fr;gap:12px}
+  .pdf-md-actions{width:100%;min-width:0;align-items:stretch;justify-content:flex-start;gap:10px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;padding:2px 2px 8px;margin:0 -2px}
   .pdf-md-actions::-webkit-scrollbar{display:none}
-  .pdf-md-action{flex:0 0 auto;min-width:118px;min-height:54px;padding:9px 11px}
-  .pdf-md-action-primary{min-width:132px}
+  .pdf-md-action-group{flex:0 0 auto}
+  .pdf-md-action-row{align-items:stretch}
+  .pdf-md-action{min-height:46px;padding:0 11px}
 }
 @media(max-width:520px){
   .pdf-drop-zone{padding:24px 16px}
@@ -260,8 +300,13 @@ const CSS = `
   .pdf-source-line,.pdf-md-line{grid-template-columns:42px minmax(0,1fr);gap:8px}
   .pdf-md-heading h3{font-size:1.05rem}
   .pdf-md-heading p{font-size:.78rem}
-  .pdf-md-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));overflow:visible;gap:9px;padding:0;margin:0}
-  .pdf-md-action,.pdf-md-action-primary{width:100%;min-width:0;min-height:58px;border-radius:18px}
+  .pdf-md-actions{display:grid;grid-template-columns:1fr;overflow:visible;gap:10px;padding:0;margin:0}
+  .pdf-md-action-group{width:100%}
+  .pdf-md-action-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+  .pdf-md-action-row .pdf-md-action-primary{grid-column:1 / -1}
+  .pdf-md-action{width:100%;min-width:0;min-height:52px;border-radius:12px}
+  .pdf-md-action span{flex-direction:column;align-items:flex-start;gap:2px}
+  .pdf-md-action small{border-left:0;padding-left:0}
   .pdf-md-action b{font-size:.9rem}
   .pdf-page-toolbar{padding:10px 8px}
   .pdf-page-nav{flex-wrap:wrap;gap:8px}
@@ -462,13 +507,18 @@ function pipelineArtifactSummary(artifacts: Record<string, any> | null) {
 }
 
 function workflowReady(status: any, key: string) {
-  return status?.[key]?.status === 'ready'
+  return ['ready', 'missing_optional', 'stale_optional'].includes(String(status?.[key]?.status || ''))
 }
 
 function workflowStateLabel(status: any) {
   const s = String(status || 'missing')
   if (s === 'ready') return '已就绪'
+  if (s === 'missing_optional') return '可选'
+  if (s === 'stale_optional') return '可选刷新'
+  if (s === 'unknown_optional') return '可选待确认'
   if (s === 'stale') return '需刷新'
+  if (s === 'building') return '编译中'
+  if (s === 'failed') return '失败'
   if (s === 'needs_review') return '需复核'
   if (s === 'unknown') return '待确认'
   return '待处理'
@@ -477,6 +527,9 @@ function workflowStateLabel(status: any) {
 function workflowStateClass(status: any) {
   const s = String(status || 'missing')
   if (s === 'ready') return 'secondary-status-success'
+  if (s === 'missing_optional' || s === 'stale_optional' || s === 'unknown_optional') return 'secondary-status-info'
+  if (s === 'building') return 'secondary-status-info'
+  if (s === 'failed') return 'secondary-status-error'
   if (s === 'stale' || s === 'needs_review' || s === 'unknown') return 'secondary-status-warning'
   return 'secondary-status-warning'
 }
@@ -533,6 +586,8 @@ export default function PdfParsing() {
   const [artifacts, setArtifacts] = useState<Record<string,any>|null>(null)
   const [quality, setQuality] = useState<any>(null)
   const [financial, setFinancial] = useState<any>(null)
+  const [resultDeferred, setResultDeferred] = useState(false)
+  const [resultLoading, setResultLoading] = useState(false)
 
   const [sourceVisible, setSourceVisible] = useState(false)
   const pdfCtx = useRef<PdfCtx|null>(null)
@@ -678,6 +733,7 @@ export default function PdfParsing() {
     setUploadActive(true); setUploadPct(0); setUploadStatusText('准备上传...'); setUploadBadge({cls:'uploaded',text:'上传中'})
     setParseActive(false)
     setMarkdown(''); setMdLines([]); setArtifacts(null); setQuality(null); setFinancial(null); setSourceVisible(false)
+    setResultDeferred(false); setResultLoading(false)
 
     let pct = 0
     uploadRef.current = setInterval(()=>{
@@ -696,7 +752,23 @@ export default function PdfParsing() {
       const r = await fetch(`${PDF_API}/upload`,{method:'POST',body:form})
       clearInterval(uploadRef.current!)
       const d = await r.json()
-      if(!r.ok) throw new Error(d.error||'上传失败')
+      if(!r.ok) {
+        if(r.status===409 && d.error==='duplicate_filename') {
+          const existingTask = d.existingTask || d.existing_task
+          setUploading(false)
+          setUploadPct(0)
+          setUploadStatusText(d.message || '该文件已存在解析任务，请勿重复解析')
+          setUploadBadge({cls:'uploaded',text:'已存在'})
+          if(existingTask?.task_id) {
+            showToast(d.message || '该文件已存在解析任务')
+            await resumeTask(existingTask.task_id, existingTask.filename || d.filename || '', existingTask.status || 'pending')
+            loadTasks()
+            return
+          }
+          throw new Error(d.message || '该文件已存在解析任务，请勿重复解析')
+        }
+        throw new Error(d.message||d.error||'上传失败')
+      }
       taskIdRef.current = d.task_id
       setUploadPct(100); setUploadStatusText('批量入队完成'); setUploadBadge({cls:'completed',text:'已完成'})
       setParseActive(true); setParsePct(0); setParseStatusText('已加入本地队列，等待轮到当前任务...')
@@ -749,18 +821,24 @@ export default function PdfParsing() {
     setParsePct(pct); setParseStatusText(translateStatus(data.status||'pending'))
     if(data.logs?.length) setLogs(prev=>[...prev,...data.logs])
     logCountRef.current = typeof data.log_count==='number'?data.log_count:logCountRef.current+(data.logs?.length||0)
-    if(isDone){setParsePct(100);setParseStatusText('解析完成!');setParseBadge({cls:'completed',text:'已完成'});if(pollRef.current){clearInterval(pollRef.current);pollRef.current=null}fetchResult();loadTasks();loadWorkflowStatus()}
+    if(isDone){setParsePct(100);setParseStatusText('解析完成!');setParseBadge({cls:'completed',text:'已完成'});if(pollRef.current){clearInterval(pollRef.current);pollRef.current=null}if(isMobileParseViewport()) setResultDeferred(true); else fetchResult();loadTasks();loadWorkflowStatus()}
     else if(isFail){setParsePct(0);setParseStatusText(data.status==='completed_missing_artifact'?'结果缺失':'解析失败');setParseBadge({cls:'failed',text:translateStatus(data.status)});setElapsedInfo('');setPagesInfo('');if(pollRef.current){clearInterval(pollRef.current);pollRef.current=null}setError(data.error||'转换失败')}
     else if(data.status==='cancelled'){setParsePct(0);setParseStatusText('已停止查看');setParseBadge({cls:'cancelled',text:'已停止'});if(pollRef.current){clearInterval(pollRef.current);pollRef.current=null}}
   }
 
   async function fetchResult() {
     const tid=taskIdRef.current; if(!tid) return
+    setResultLoading(true)
+    setResultDeferred(false)
     try {
       const r=await fetch(`${PDF_API}/result/${encodeURIComponent(tid)}`);const d=await r.json()
       if(d.artifacts) setArtifacts(d.artifacts)
       if(d.markdown){setMarkdown(d.markdown);setMdLines(d.markdown.split(/\r?\n/));fetchQuality();fetchFinancial()}
-    } catch {}
+    } catch {} finally { setResultLoading(false) }
+  }
+  async function viewTaskResult(task:any) {
+    await resumeTask(task.task_id, task.filename, task.status)
+    if(['completed','success','done','finished'].includes(task.status)) await fetchResult()
   }
   async function fetchQuality() {
     const tid=taskIdRef.current; if(!tid) return
@@ -785,16 +863,18 @@ export default function PdfParsing() {
     taskIdRef.current=taskId; cancelledRef.current=false; logCountRef.current=0
     setLogs([]);setError(null);setUploadActive(false);setParseActive(true)
     setMarkdown('');setMdLines([]);setArtifacts(null);setQuality(null);setFinancial(null);setSourceVisible(false)
+    const deferResult = isMobileParseViewport()
+    setResultDeferred(false); setResultLoading(false)
     setParsePct(0);setParseStatusText('正在恢复任务状态...');setParseBadge({cls:status,text:translateStatus(status)})
     try {
       if(['completed','success','done','finished'].includes(status)){
-        setParsePct(100);setParseStatusText('解析完成');setParseBadge({cls:'completed',text:'已完成'});fetchResult();loadWorkflowStatus();showToast('已恢复任务视图');return
+        setParsePct(100);setParseStatusText('解析完成');setParseBadge({cls:'completed',text:'已完成'});loadWorkflowStatus();if(deferResult) setResultDeferred(true); else fetchResult();showToast('已恢复任务视图');return
       }
       await pollStatus()
       if(pollRef.current) clearInterval(pollRef.current)
       const latest = (await fetch(`${PDF_API}/status/${encodeURIComponent(taskId)}?since=0`).then(r=>r.json()).catch(()=>null))?.status||status
       if(!isTerminal(latest)) startPolling()
-      else if(['completed','success','done','finished'].includes(latest)) { fetchResult(); loadWorkflowStatus() }
+      else if(['completed','success','done','finished'].includes(latest)) { loadWorkflowStatus(); if(deferResult) setResultDeferred(true); else fetchResult() }
       showToast('已恢复任务视图')
     } catch { setError('恢复任务状态失败') }
   }
@@ -835,7 +915,7 @@ export default function PdfParsing() {
     setWorkflowError('')
     try {
       const r = await fetch(`/api/workflow/task/${encodeURIComponent(tid)}/status`)
-      const d = await r.json()
+      const d = await readJsonResponse(r)
       if(!r.ok) throw new Error(d.detail || '状态查询失败')
       setWorkflowStatus(d)
     } catch(e) {
@@ -845,22 +925,22 @@ export default function PdfParsing() {
     }
   }, [])
 
-  async function runWorkflowStep(step:'wiki-import'|'semantic'|'db-import') {
+  async function runWorkflowStep(step:'wiki-import'|'wiki-import-generic'|'semantic'|'semantic-generic'|'db-import') {
     const tid = taskIdRef.current
     if(!tid) return
     setWorkflowBusy(step)
     setWorkflowError('')
     try {
       const r = await fetch(`/api/workflow/task/${encodeURIComponent(tid)}/${step}`, {method:'POST'})
-      const d = await r.json()
+      const d = await readJsonResponse(r)
       if(!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : JSON.stringify(d.detail || d))
-      showToast(step==='wiki-import'?'已导入 Wiki':step==='semantic'?'语义层已生成':'已导入 PostgreSQL')
+      showToast(step==='wiki-import'?'已导入 Wiki':step==='wiki-import-generic'?'通用主体已导入 Wiki':step==='semantic'||step==='semantic-generic'?'语义层已生成':'已导入 PostgreSQL')
       await loadWorkflowStatus()
     } catch(e) {
       const message = (e as Error).message
       setWorkflowError(message)
       setError(message)
-      showToast(step==='db-import'?'PostgreSQL 导入失败':step==='semantic'?'语义层生成失败':'Wiki 导入失败')
+      showToast(step==='db-import'?'PostgreSQL 导入失败':step==='semantic'||step==='semantic-generic'?'语义层生成失败':step==='wiki-import-generic'?'通用 Wiki 导入失败':'Wiki 导入失败')
     } finally {
       setWorkflowBusy('')
     }
@@ -874,7 +954,7 @@ export default function PdfParsing() {
     setWorkflowJob(null)
     try {
       const r = await fetch(`/api/workflow/task/${encodeURIComponent(tid)}/run-remaining`, {method:'POST'})
-      const d = await r.json()
+      const d = await readJsonResponse(r)
       if(!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : JSON.stringify(d.detail || d))
       setWorkflowJob(d)
       showToast('数据管道已开始运行')
@@ -893,7 +973,7 @@ export default function PdfParsing() {
     const timer = setInterval(async () => {
       try {
         const r = await fetch(`/api/workflow/job/${encodeURIComponent(jobId)}`)
-        const d = await r.json()
+        const d = await readJsonResponse(r)
         if(!r.ok) throw new Error(d.detail || '任务状态查询失败')
         setWorkflowJob(d)
         if(['succeeded','failed'].includes(d.status)) {
@@ -912,6 +992,7 @@ export default function PdfParsing() {
   function resetAll() {
     setSelectedFiles([]);setError(null);setUploadActive(false);setParseActive(false)
     setLogs([]);setMarkdown('');setMdLines([]);setArtifacts(null);setQuality(null);setFinancial(null);setSourceVisible(false)
+    setResultDeferred(false);setResultLoading(false)
     if(pollRef.current){clearInterval(pollRef.current);pollRef.current=null}
     if(uploadRef.current){clearInterval(uploadRef.current);uploadRef.current=null}
   }
@@ -1258,7 +1339,8 @@ export default function PdfParsing() {
       </section>
 
       {/* Health */}
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="pdf-health-strip">
+        <span className="pdf-health-label">解析服务</span>
         <div className={`secondary-status ${health?.mineru?'secondary-status-success':health?'secondary-status-error':''}`}>MinerU</div>
         <div className={`secondary-status ${health?.vlm?'secondary-status-success':health?'secondary-status-error':''}`}>VLM</div>
       </div>
@@ -1285,7 +1367,9 @@ export default function PdfParsing() {
               </label>
               <button className="pdf-icon-btn" onClick={()=>loadDownloadedReports(downloadedQuery)} disabled={downloadedLoading} aria-label="刷新已下载财报">
                 {downloadedLoading?<Loader2 className="h-4 w-4 animate-spin"/>:<RefreshCw className="h-4 w-4"/>}
+                <span>刷新</span>
               </button>
+              <span className="pdf-download-count">{downloadedReports.length ? `${downloadedReports.length} 份` : '无结果'}</span>
             </div>
           </div>
           {downloadedReports.length>0?<div className="pdf-download-list">
@@ -1382,6 +1466,16 @@ export default function PdfParsing() {
           {queueInfo&&<span>{queueInfo}</span>}{elapsedInfo&&<span>{elapsedInfo}</span>}{pagesInfo&&<span style={{fontWeight:600,color:'#2563eb'}}>{pagesInfo}</span>}{stageInfo&&<span>{stageInfo}</span>}</div>
       </div>}
 
+      {taskIdRef.current&&parseBadge.cls==='completed'&&resultDeferred&&!markdown&&<div className="pdf-mobile-result-gate">
+        <div>
+          <h3>解析结果已就绪</h3>
+          <p>点击后加载 Markdown、质量报告和财务校验。</p>
+        </div>
+        <button onClick={fetchResult} disabled={resultLoading} className="pdf-small-action primary">
+          {resultLoading?<Loader2 className="h-4 w-4 animate-spin"/>:<FileText className="h-4 w-4"/>}查看结果
+        </button>
+      </div>}
+
       {/* Logs */}
       {logs.length>0&&<div className="apple-card rounded-[24px] p-4 sm:p-6"><h3 className="text-base font-semibold text-text mb-3">处理日志</h3>
         <div className="pdf-log" ref={logRef}>{logs.map((l,i)=><div key={i} className="flex gap-2.5 py-0.5 border-b border-gray-100 last:border-0">
@@ -1393,7 +1487,7 @@ export default function PdfParsing() {
         <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <h3 className="text-base font-semibold text-text">数据管道</h3>
-            <p className="mt-1 text-sm text-text-muted">PostgreSQL 与 results 目录保存全量解析信息；Wiki 只保留报告入口、公司级知识资产和轻量产物清单。</p>
+            <p className="mt-1 text-sm text-text-muted">PostgreSQL 与 results 目录保存全量解析信息；Wiki 保留报告入口、公司级知识资产和轻量产物清单。</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <button onClick={runRemainingWorkflow} disabled={workflowBusy!=='' || !backendArtifactSummary?.ready} className="inline-flex items-center gap-2 rounded-xl accent-gradient px-4 py-2 text-sm font-semibold text-white shadow-lg shadow-blue-900/15 transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50">
@@ -1406,13 +1500,13 @@ export default function PdfParsing() {
         </div>
         <div className="pdf-pipeline-note mb-4">
           <Database className="h-4 w-4" />
-          <div>Wiki 不复制全量解析包；`artifact_manifest.json` 只记录核心文件路径、hash 和版本，用于判断是否过期。全量结构化内容由 PostgreSQL 入库和原始解析目录承担。</div>
+          <div>Wiki 不复制全量解析包；`artifact_manifest.json` 只记录核心文件路径、hash 和版本，用于判断是否过期。结构化事实、完整文档和证据页码默认直接从 Wiki 与 results 目录读取。</div>
         </div>
         {workflowStatus?.semantic?.llm&&<div className="pdf-pipeline-note mb-4">
           <Brain className="h-4 w-4" />
-          <div>模型语义增强默认调用本地 Qwen3.6，输出到 `semantic/llm/{workflowStatus.semantic.reportId || 'report'}/`，不覆盖规则层事实和证据。</div>
+          <div>模型语义增强默认调用本地 Qwen3.6，也可在设置页切换到本机 Gemma4；输出到 `semantic/llm/{workflowStatus.semantic.reportId || 'report'}/`，不覆盖规则层事实和证据。</div>
         </div>}
-        {workflowStatus?.error?<div className="rounded-xl border border-error/20 bg-error/5 px-4 py-3 text-sm text-error">{workflowStatus.error}</div>:<div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {workflowStatus?.error?<div className="rounded-xl border border-error/20 bg-error/5 px-4 py-3 text-sm text-error">{workflowStatus.error}</div>:<div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
           {[
             ['解析产物包', workflowStatus?.artifactBundle?.status, backendArtifactSummary?.message || (workflowStatus?.documentFull?.status==='ready'?`${artifactReadyCount}/${artifactTotal} 个核心文件已生成`:'等待 document_full.json')],
             ['Wiki 入库', workflowStatus?.wiki?.status, workflowStatus?.wiki?.status==='ready'?workflowStatus?.wiki?.companyDir:(workflowStatus?.wiki?.message||'未导入 Wiki')],
@@ -1465,8 +1559,14 @@ export default function PdfParsing() {
           <button onClick={()=>runWorkflowStep('wiki-import')} disabled={workflowBusy!=='' || !backendArtifactSummary?.ready} className="rounded-xl accent-gradient px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-blue-900/15 transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50">
             {workflowBusy==='wiki-import'?'导入中...':'导入 Wiki'}
           </button>
+          <button onClick={()=>runWorkflowStep('wiki-import-generic')} disabled={workflowBusy!=='' || !backendArtifactSummary?.ready} className="rounded-xl border border-border bg-card px-5 py-2.5 text-sm font-semibold text-text transition-all hover:bg-bg disabled:cursor-not-allowed disabled:opacity-50">
+            {workflowBusy==='wiki-import-generic'?'导入中...':'通用主体入库'}
+          </button>
           <button onClick={()=>runWorkflowStep('semantic')} disabled={workflowBusy!=='' || !['ready','stale'].includes(workflowStatus?.wiki?.status)} className="rounded-xl accent-gradient px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-blue-900/15 transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50">
             {workflowBusy==='semantic'?'生成中...':'生成 Wiki 语义层'}
+          </button>
+          <button onClick={()=>runWorkflowStep('semantic-generic')} disabled={workflowBusy!=='' || !['ready','stale'].includes(workflowStatus?.wiki?.status)} className="rounded-xl border border-border bg-card px-5 py-2.5 text-sm font-semibold text-text transition-all hover:bg-bg disabled:cursor-not-allowed disabled:opacity-50">
+            {workflowBusy==='semantic-generic'?'生成中...':'生成通用语义层'}
           </button>
           <button onClick={()=>runWorkflowStep('db-import')} disabled={workflowBusy!=='' || !backendArtifactSummary?.ready} className="rounded-xl accent-gradient px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-blue-900/15 transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50">
             {workflowBusy==='db-import'?'导入中...':'导入 PostgreSQL'}
@@ -1482,23 +1582,33 @@ export default function PdfParsing() {
             <p>{mdLines.length} 行解析文本，可复制或下载不同版本。</p>
           </div>
           <div className="pdf-md-actions" aria-label="Markdown 操作">
-            <button onClick={async()=>showToast(await copyText(markdown)?'已复制到剪贴板!':'复制失败，请手动选中文本复制')} className="pdf-md-action">
-              <Copy className="h-4 w-4" />
-              <span><b>复制</b><small>全文</small></span>
-            </button>
+            <div className="pdf-md-action-group">
+              <span className="pdf-md-action-label">操作</span>
+              <div className="pdf-md-action-row">
+                <button onClick={async()=>showToast(await copyText(markdown)?'已复制到剪贴板!':'复制失败，请手动选中文本复制')} className="pdf-md-action">
+                  <Copy className="h-4 w-4" />
+                  <span><b>复制</b><small>全文</small></span>
+                </button>
+              </div>
+            </div>
             {taskIdRef.current&&<>
-              <a href={`${PDF_API}/download/${encodeURIComponent(taskIdRef.current)}`} className="pdf-md-action">
-                <Download className="h-4 w-4" />
-                <span><b>原始 MD</b><small>下载</small></span>
-              </a>
-              <a href={`${PDF_API}/download_complete/${encodeURIComponent(taskIdRef.current)}`} className="pdf-md-action">
-                <Download className="h-4 w-4" />
-                <span><b>增强版 MD</b><small>下载</small></span>
-              </a>
-              <a href={`${PDF_API}/download_corrected/${encodeURIComponent(taskIdRef.current)}`} className="pdf-md-action pdf-md-action-primary">
-                <Download className="h-4 w-4" />
-                <span><b>修正版 MD</b><small>推荐下载</small></span>
-              </a>
+              <div className="pdf-md-action-group">
+                <span className="pdf-md-action-label">下载版本</span>
+                <div className="pdf-md-action-row">
+                  <a href={`${PDF_API}/download/${encodeURIComponent(taskIdRef.current)}`} className="pdf-md-action">
+                    <Download className="h-4 w-4" />
+                    <span><b>原始 MD</b><small>下载</small></span>
+                  </a>
+                  <a href={`${PDF_API}/download_complete/${encodeURIComponent(taskIdRef.current)}`} className="pdf-md-action">
+                    <Download className="h-4 w-4" />
+                    <span><b>增强版 MD</b><small>下载</small></span>
+                  </a>
+                  <a href={`${PDF_API}/download_corrected/${encodeURIComponent(taskIdRef.current)}`} className="pdf-md-action pdf-md-action-primary">
+                    <Download className="h-4 w-4" />
+                    <span><b>修正版 MD</b><small>推荐下载</small></span>
+                  </a>
+                </div>
+              </div>
             </>}
           </div>
         </div>
@@ -1621,6 +1731,7 @@ export default function PdfParsing() {
             {task.local_queue_position&&<span className="text-text-muted text-xs">本地队列第 {task.local_queue_position} 位</span>}
             <span className="text-text-muted text-xs">{new Date(task.created_at).toLocaleString('zh-CN')}</span>
             <button className="pdf-task-delete" onClick={e=>{e.stopPropagation();deleteTask(task.task_id,task.status)}}>删除</button>
+            {['completed','success','done','finished'].includes(task.status)&&<button className="pdf-task-action primary pdf-mobile-only-action" onClick={e=>{e.stopPropagation();viewTaskResult(task)}}>{resultLoading&&taskIdRef.current===task.task_id?'加载中':'查看结果'}</button>}
             {['completed','completed_missing_artifact'].includes(task.status)&&<button className="pdf-task-action" onClick={e=>{e.stopPropagation();refetchTask(task.task_id)}}>补拉</button>}
             {isTerminal(task.status)&&<button className="pdf-task-action" onClick={e=>{e.stopPropagation();reparseTask(task.task_id)}}>重跑</button>}
           </div></div>)}</div>}

@@ -196,6 +196,11 @@ def _html_page(data: dict[str, Any], *, task_id: str, table_index: int) -> str:
     table_html = data.get("table_html") or table.get("table_html") or "<p>未返回表格 HTML。</p>"
     table_html = _clean_table_html(str(table_html))
     excerpt = data.get("markdown_excerpt") or []
+    printed_page = (
+        table.get("printed_page_number")
+        or (data.get("pdf_page_image") or {}).get("printed_page_number")
+        or _printed_page_number(data.get("page_content"))
+    )
 
     page_link = _public_url(f"/api/pdf_page/{task_id}/{pdf_page}") if pdf_page else ""
     source_page_link = _public_url(f"/api/source/{task_id}/page/{pdf_page}") if pdf_page else ""
@@ -213,13 +218,17 @@ def _html_page(data: dict[str, Any], *, task_id: str, table_index: int) -> str:
 
     actions = [f"<a class='btn secondary' href='{json_link}' target='_blank'>查看 JSON</a>"]
     if page_link:
-        actions.insert(0, f"<a class='btn' href='{page_link}' target='_blank'>打开 PDF 第 {esc(pdf_page)} 页</a>")
+        pdf_label = f"打开 PDF 定位页 {esc(pdf_page)}"
+        if printed_page and str(printed_page) != str(pdf_page):
+            pdf_label += f" / 印刷页 {esc(printed_page)}"
+        actions.insert(0, f"<a class='btn' href='{page_link}' target='_blank'>{pdf_label}</a>")
         actions.insert(1, f"<a class='btn secondary' href='{source_page_link}' target='_blank'>查看整页来源</a>")
 
     meta_items = [
         ("task_id", task_id),
         ("table_index", table_index),
-        ("PDF 页码", pdf_page or "未返回"),
+        ("PDF/API 页序号", pdf_page or "未返回"),
+        ("页面印刷页码", printed_page or "未返回"),
         ("md_line", line or "未返回"),
         ("表格类型", table.get("table_type") or "未返回"),
         ("置信度", table.get("source_confidence") or "未返回"),
@@ -259,6 +268,22 @@ def _infer_total_pages(data: dict[str, Any]) -> int | None:
     return None
 
 
+def _printed_page_number(data: dict[str, Any] | None) -> str | None:
+    if not isinstance(data, dict):
+        return None
+    for key in ("printed_page_number", "printed_page"):
+        value = data.get(key)
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    for block in data.get("blocks") or []:
+        if not isinstance(block, dict) or block.get("type") != "page_number":
+            continue
+        value = str(block.get("text") or "").strip()
+        if value:
+            return value
+    return None
+
+
 def _page_nav_html(task_id: str, page_number: int, *, mode: str, total_pages: int | None = None) -> str:
     def page_url(target_page: int) -> str:
         if mode == "source":
@@ -272,7 +297,7 @@ def _page_nav_html(task_id: str, page_number: int, *, mode: str, total_pages: in
 
     prev_page = page_number - 1 if page_number > 1 else None
     next_page = page_number + 1 if total_pages is None or page_number < total_pages else None
-    state = f"{page_number} / {total_pages}" if total_pages else f"第 {page_number} 页"
+    state = f"PDF/API {page_number} / {total_pages}" if total_pages else f"PDF/API 第 {page_number} 页"
     return (
         "<div class='actions page-nav' aria-label='页面翻页'>"
         f"{nav_button('上一页', prev_page)}"
@@ -291,11 +316,13 @@ def _source_page_html(data: dict[str, Any], *, task_id: str, page_number: int) -
     json_link = _public_url(f"/api/source/{task_id}/page/{page_number}?format=json")
     pdf_link = _public_url(f"/api/pdf_page/{task_id}/{page_number}")
     total_pages = _infer_total_pages(data)
+    printed_page = _printed_page_number(data)
     page_nav = _page_nav_html(task_id, page_number, mode="source", total_pages=total_pages)
 
     meta_items = [
         ("task_id", task_id),
-        ("PDF 页码", data.get("page_number") or page_number),
+        ("PDF/API 页序号", data.get("page_number") or page_number),
+        ("页面印刷页码", printed_page or "未返回"),
         ("page_index", data.get("page_index") if data.get("page_index") is not None else "未返回"),
         ("内容块数", data.get("block_count") or len(blocks)),
         ("页内表格数", data.get("table_count") or len(page_tables)),
@@ -319,10 +346,17 @@ def _source_page_html(data: dict[str, Any], *, task_id: str, page_number: int) -
         bbox_text = f"bbox={bbox}" if bbox else ""
         if block_type == "table":
             table_index = block.get("table_index")
+            source_table_index = block.get("source_table_index")
+            line = block.get("line")
             table_html = _clean_table_html(str(block.get("table_html") or "<p>未返回表格 HTML。</p>"))
             table_action = ""
             if table_index is not None:
-                table_action = f"<a class='btn secondary' href='{_public_url(f'/api/source/{task_id}/table/{esc(table_index)}')}' target='_blank'>打开可读表格 {esc(table_index)}</a>"
+                table_label = f"打开可读表格 {esc(table_index)}"
+                if line:
+                    table_label += f" / MD 行 {esc(line)}"
+                table_action = f"<a class='btn secondary' href='{_public_url(f'/api/source/{task_id}/table/{esc(table_index)}')}' target='_blank'>{table_label}</a>"
+            if source_table_index is not None and source_table_index != table_index:
+                bbox_text = f"{bbox_text}; source_table_index={source_table_index}" if bbox_text else f"source_table_index={source_table_index}"
             body = f"<div class='table-scroll'>{table_html}</div><div class='actions'>{table_action}</div>"
         else:
             text = block.get("text") or block.get("heading") or block.get("preview") or ""
@@ -333,11 +367,11 @@ def _source_page_html(data: dict[str, Any], *, task_id: str, page_number: int) -
 
     body = f"""
     <section class="header">
-      <h1>PDF 第 {esc(data.get("page_number") or page_number)} 页来源</h1>
-      <div class="sub">该页面展示解析后的文本块和表格块；原始 PDF 页可用按钮打开核对。</div>
+      <h1>PDF/API 第 {esc(data.get("page_number") or page_number)} 页来源</h1>
+      <div class="sub">该页面展示解析后的文本块和表格块；若页面印刷页码不同，以按钮和链接中的 PDF/API 页序号定位原始页面。</div>
       {page_nav}
       <div class="actions">
-        <a class="btn" href="{pdf_link}" target="_blank">打开 PDF 第 {esc(page_number)} 页</a>
+        <a class="btn" href="{pdf_link}" target="_blank">打开 PDF/API 第 {esc(page_number)} 页</a>
         <a class="btn secondary" href="{json_link}" target="_blank">查看 JSON</a>
         {"".join(table_links)}
       </div>
@@ -347,10 +381,16 @@ def _source_page_html(data: dict[str, Any], *, task_id: str, page_number: int) -
       <h2>页面解析内容</h2>
       {"".join(rendered_blocks) or "<p>未返回页面内容。</p>"}
     </section>"""
-    return _html_shell(title=f"PDF 第 {page_number} 页来源", body=body)
+    return _html_shell(title=f"PDF/API 第 {page_number} 页来源", body=body)
 
 
-def _pdf_page_view_html(*, task_id: str, page_number: int, total_pages: int | None = None) -> str:
+def _pdf_page_view_html(
+    *,
+    task_id: str,
+    page_number: int,
+    total_pages: int | None = None,
+    printed_page_number: str | None = None,
+) -> str:
     def esc(value: Any) -> str:
         return html.escape("" if value is None else str(value))
 
@@ -360,15 +400,16 @@ def _pdf_page_view_html(*, task_id: str, page_number: int, total_pages: int | No
 
     meta_items = [
         ("task_id", task_id),
-        ("PDF 页码", page_number),
+        ("PDF/API 页序号", page_number),
+        ("页面印刷页码", printed_page_number or "未返回"),
         ("查看方式", "页面查看模式"),
     ]
     meta_html = "".join(f"<div><span>{esc(label)}</span><strong>{esc(value)}</strong></div>" for label, value in meta_items)
 
     body = f"""
     <section class="header">
-      <h1>PDF 第 {esc(page_number)} 页</h1>
-      <div class="sub">下方直接展示原始 PDF 页面，也可继续打开原图或查看解析来源。</div>
+      <h1>PDF/API 第 {esc(page_number)} 页</h1>
+      <div class="sub">下方直接展示原始 PDF 页面；页面内印刷页码可能与 PDF/API 页序号不同。</div>
       {page_nav}
       <div class="actions">
         <a class="btn" href="{raw_link}" target="_blank" rel="noopener noreferrer">打开原图</a>
@@ -378,10 +419,10 @@ def _pdf_page_view_html(*, task_id: str, page_number: int, total_pages: int | No
     </section>
     <section class="panel">
       <div class="pdf-page-frame">
-        <img class="pdf-page-image" src="{raw_link}" alt="PDF 第 {esc(page_number)} 页" />
+        <img class="pdf-page-image" src="{raw_link}" alt="PDF/API 第 {esc(page_number)} 页" />
       </div>
     </section>"""
-    return _html_shell(title=f"PDF 第 {page_number} 页", body=body)
+    return _html_shell(title=f"PDF/API 第 {page_number} 页", body=body)
 
 
 @router.get("/source/{task_id}/table/{table_index}")
@@ -427,8 +468,14 @@ async def get_pdf_page(request: Request, task_id: str, page_number: int):
     ):
         source_data = await _source_page_data(task_id, page_number)
         total_pages = _infer_total_pages(source_data) if source_data else None
+        printed_page = _printed_page_number(source_data)
         return Response(
-            content=_pdf_page_view_html(task_id=task_id, page_number=page_number, total_pages=total_pages),
+            content=_pdf_page_view_html(
+                task_id=task_id,
+                page_number=page_number,
+                total_pages=total_pages,
+                printed_page_number=printed_page,
+            ),
             media_type="text/html; charset=utf-8",
         )
     return await _proxy_pdf2md(request, f"/api/pdf_page/{task_id}/{page_number}")

@@ -16,6 +16,7 @@ import re
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 
 SHARED_SCRIPT_DIR = Path("/home/maoyd/.hermes/profiles/shared/scripts")
@@ -27,11 +28,11 @@ from local_citations import find_company_dir_from_text, resolve_table_refs  # ty
 
 TASK_RE = re.compile(r"\btask_id=([0-9a-fA-F-]{32,36})\b")
 TABLE_RE = re.compile(r"\btable_index=([0-9]+)\b")
-PDF_MISSING_RE = re.compile(r"\bpdf_page(?:_number)?=未返回(?:\([^)]*\))?")
+PDF_MISSING_RE = re.compile(r"\bpdf_page(?:_number)?=(?:未返回|None|null|N/A|unknown)(?:\([^)]*\))?", re.I)
 PDF_VALUE_RE = re.compile(r"\bpdf_page(?:_number)?=([0-9]+)\b")
 MD_LINE_RE = re.compile(r"\bmd_line=([0-9]+|未返回)\b")
 MARKDOWN_LINK_RE = re.compile(r"\[([^\[\]]+?)\]\(([^()\s]+?)\)")
-MARKDOWN_LINK_WITH_PREFIX_RE = re.compile(r"([，,]\s*)?(\[([^\[\]]+?)\]\((/api/(?:pdf_page|source)/[^()\s]+?)\))")
+MARKDOWN_LINK_WITH_PREFIX_RE = re.compile(r"([，,]\s*)?(\[([^\[\]]+?)\]\(((?:https?://[^/\s)]+)?/api/(?:pdf_page|source)/[^()\s]+?)\))")
 PUBLIC_ORIGIN = os.environ.get("FINSIGHT_PUBLIC_ORIGIN", "https://arthurmao.synology.me:8276").rstrip("/")
 
 
@@ -41,6 +42,30 @@ def public_api_url(path: str) -> str:
     if path.startswith("/"):
         return f"{PUBLIC_ORIGIN}{path}"
     return path
+
+
+def is_positive_int_token(value: Any) -> bool:
+    text = str(value).strip()
+    return bool(re.fullmatch(r"\d+", text)) and int(text) > 0
+
+
+def is_nonnegative_int_token(value: Any) -> bool:
+    text = str(value).strip()
+    return bool(re.fullmatch(r"\d+", text))
+
+
+def invalid_api_url(url: str) -> bool:
+    path = urlsplit(url).path if url.startswith(("http://", "https://")) else url
+    pdf_match = re.search(r"/api/pdf_page/[^/]+/([^/?#]+)", path)
+    if pdf_match:
+        return not is_positive_int_token(pdf_match.group(1))
+    page_match = re.search(r"/api/source/[^/]+/page/([^/?#]+)", path)
+    if page_match:
+        return not is_positive_int_token(page_match.group(1))
+    table_match = re.search(r"/api/source/[^/]+/table/([^/?#]+)", path)
+    if table_match:
+        return not is_nonnegative_int_token(table_match.group(1))
+    return False
 
 
 def normalize_subheading_numbers(text: str) -> tuple[str, int]:
@@ -75,6 +100,8 @@ def dedupe_api_markdown_links(line: str) -> str:
         prefix = match.group(1) or ""
         link = match.group(2)
         url = match.group(4)
+        if invalid_api_url(url):
+            return ""
         if url in seen:
             return ""
         seen.add(url)
@@ -119,10 +146,10 @@ def table_ref(company_context: str, task_id: str, table_index: str) -> dict[str,
 
 def link_set(task_id: str, page: int | str | None, table_index: int | str | None) -> list[str]:
     links: list[str] = []
-    if page and str(page) != "未返回":
+    if is_positive_int_token(page):
         links.append(f"[打开PDF页]({public_api_url(f'/api/pdf_page/{task_id}/{page}')})")
         links.append(f"[查看页来源]({public_api_url(f'/api/source/{task_id}/page/{page}')})")
-    if table_index and str(table_index) != "未返回":
+    if is_nonnegative_int_token(table_index):
         links.append(f"[查看表格]({public_api_url(f'/api/source/{task_id}/table/{table_index}')})")
     return links
 
@@ -271,7 +298,15 @@ def repair_json_obj(obj: Any, company_context: str, unresolved: list[dict[str, A
 def inline_markdown(text: str) -> str:
     text = html.escape(text)
     text = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", text)
-    return MARKDOWN_LINK_RE.sub(r'<a href="\2">\1</a>', text)
+    def link_repl(match: re.Match[str]) -> str:
+        label = match.group(1)
+        url = match.group(2)
+        if invalid_api_url(url):
+            return html.escape(label)
+        attrs = ' target="_blank" rel="noopener noreferrer"' if "/api/pdf_page/" in url or "/api/source/" in url else ""
+        return f'<a href="{url}"{attrs}>{label}</a>'
+
+    return MARKDOWN_LINK_RE.sub(link_repl, text)
 
 
 def markdown_to_html(markdown: str) -> str:

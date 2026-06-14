@@ -17,7 +17,9 @@ import AgentAvatar, { agentKindFromApiPrefix, type AgentAvatarState } from './Ag
 import AgentProgressCard from './AgentProgressCard'
 import type { AgentMessage } from '../../lib/useAgentChat'
 import MessageRenderer from '../chat/MessageRenderer'
+import MessageTimestamp from '../chat/MessageTimestamp'
 import SessionHistoryList from '../chat/SessionHistoryList'
+import ChatAttachmentList from '../chat/ChatAttachmentList'
 import { copyText } from '../../lib/clipboard'
 import { quickQuestionLabel, quickQuestionPrompt, type AgentQuickQuestionInput } from '../../lib/quickQuestions'
 
@@ -26,6 +28,7 @@ export interface AgentChatPanelProps {
   title: string
   description: string
   quickQuestions?: AgentQuickQuestionInput[]
+  quickQuestionClassName?: string
   context?: AgentChatContext
   collapsed: boolean
   onToggle: () => void
@@ -64,6 +67,7 @@ export default function AgentChatPanel({
   title,
   description,
   quickQuestions = [],
+  quickQuestionClassName = '',
   context,
   collapsed,
   onToggle,
@@ -78,9 +82,13 @@ export default function AgentChatPanel({
     input,
     setInput,
     sending,
+    attachments,
+    uploadingAttachments,
     composing,
     setComposing,
     sendMessage,
+    uploadAttachments,
+    removeAttachment,
     newChat,
     loadSessions,
     switchSession,
@@ -90,6 +98,7 @@ export default function AgentChatPanel({
 
   const messagesEnd = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const resizeStart = useRef({ x: 0, width: DEFAULT_PANEL_WIDTH })
   const avatarKind = agentKindFromApiPrefix(apiPrefix)
   const runningMessage = [...messages].reverse().find((msg) => msg.role === 'assistant' && msg.streaming)
@@ -178,6 +187,21 @@ export default function AgentChatPanel({
       toast({ type: 'success', title: '消息已复制' })
     } else {
       toast({ type: 'error', title: '复制失败', description: '浏览器未授权剪贴板访问，请手动选中文本复制。' })
+    }
+  }
+
+  const handleAttachmentChange = async (files: FileList | null) => {
+    if (!files?.length) return
+    try {
+      await uploadAttachments(files)
+    } catch (error) {
+      toast({
+        type: 'error',
+        title: '附件上传失败',
+        description: error instanceof Error ? error.message : '请检查附件格式和大小。',
+      })
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = ''
     }
   }
 
@@ -331,7 +355,7 @@ export default function AgentChatPanel({
             <AgentAvatar kind={avatarKind} state={avatarState} size="xl" className="mb-3" label={title} />
             <p className="mb-4 max-w-[18rem] text-sm leading-6 text-text-muted">{description}</p>
             {quickQuestions.length > 0 && (
-              <div className="quick-question-cloud quick-question-cloud-compact agent-quick-question-cloud">
+              <div className={`quick-question-cloud quick-question-cloud-compact agent-quick-question-cloud ${quickQuestionClassName}`}>
                 {quickQuestions.map((q) => {
                   const label = quickQuestionLabel(q)
                   const featured = typeof q !== 'string' && q.featured
@@ -365,41 +389,45 @@ export default function AgentChatPanel({
                   />
                 </div>
               )}
-              <div
-                className={`rounded-[20px] px-3.5 py-2.5 text-sm leading-relaxed shadow-sm ${msg.role === 'user' ? 'max-w-[84%]' : 'max-w-[94%]'} ${
-                  msg.role === 'user'
-                    ? 'rounded-br-md bg-primary text-white'
-                    : 'rounded-bl-md border border-border bg-white/82 text-text'
-                }`}
-              >
-                {msg.content ? (
-                  <MessageRenderer
-                    content={msg.content}
-                    streaming={msg.streaming}
-                    variant={msg.role === 'user' ? 'user' : 'assistant'}
-                  />
-                ) : (
-                  msg.streaming ? '正在思考...' : ''
-                )}
-                {msg.role === 'assistant' && msg.streaming && (
-                  <AgentProgressCard progress={msg.progress} compact />
-                )}
-                {msg.streaming && msg.content && (
-                  <span className="ml-0.5 inline-block h-3 w-1 animate-pulse bg-primary" />
-                )}
-                {msg.content && !msg.streaming && (
-                  <div className="chat-message-actions">
-                    <button
-                      type="button"
-                      className="chat-message-copy"
-                      onClick={() => copyMessage(msg.content)}
-                      aria-label="复制消息"
-                    >
-                      <Copy className="h-3 w-3" />
-                      复制
-                    </button>
-                  </div>
-                )}
+              <div className={`flex flex-col ${msg.role === 'user' ? 'max-w-[84%] items-end' : 'max-w-[94%] items-start'}`}>
+                <div
+                  className={`w-fit max-w-full rounded-[20px] px-3.5 py-2.5 text-sm leading-relaxed shadow-sm ${
+                    msg.role === 'user'
+                      ? 'rounded-br-md bg-primary text-white'
+                      : 'rounded-bl-md border border-border bg-white/82 text-text'
+                  }`}
+                >
+                  {msg.content ? (
+                    <MessageRenderer
+                      content={msg.content}
+                      streaming={msg.streaming}
+                      variant={msg.role === 'user' ? 'user' : 'assistant'}
+                    />
+                  ) : (
+                    msg.streaming ? '正在思考...' : ''
+                  )}
+                  <ChatAttachmentList attachments={msg.attachments} />
+                  {msg.role === 'assistant' && msg.streaming && (
+                    <AgentProgressCard progress={msg.progress} compact />
+                  )}
+                  {msg.streaming && msg.content && (
+                    <span className="ml-0.5 inline-block h-3 w-1 animate-pulse bg-primary" />
+                  )}
+                  {msg.content && !msg.streaming && (
+                    <div className="chat-message-actions">
+                      <button
+                        type="button"
+                        className="chat-message-copy"
+                        onClick={() => copyMessage(msg.content)}
+                        aria-label="复制消息"
+                      >
+                        <Copy className="h-3 w-3" />
+                        复制
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <MessageTimestamp value={msg.createdAt} align={msg.role === 'user' ? 'right' : 'left'} />
               </div>
             </div>
           ))}
@@ -426,8 +454,24 @@ export default function AgentChatPanel({
             rows={1}
             className="chat-composer-textarea chat-composer-textarea-compact"
           />
+            <ChatAttachmentList attachments={attachments} composer onRemove={removeAttachment} />
             <div className="chat-composer-footer">
-              <button className="chat-composer-tool" aria-label="添加附件" title="添加附件" type="button">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,text/markdown,text/plain,text/csv,application/json,application/rtf,.md,.markdown,.txt,.csv,.json,.rtf,.doc,.docx,.pdf"
+                multiple
+                className="hidden"
+                onChange={(e) => handleAttachmentChange(e.target.files)}
+              />
+              <button
+                className="chat-composer-tool"
+                aria-label="添加附件"
+                title="添加附件"
+                type="button"
+                disabled={sending || uploadingAttachments}
+                onClick={() => fileInputRef.current?.click()}
+              >
                 <Paperclip className="h-4 w-4" />
               </button>
               <div className="chat-composer-actions">
@@ -448,7 +492,7 @@ export default function AgentChatPanel({
                 )}
                 <button
                   onClick={() => sendMessage(undefined, context)}
-                  disabled={sending || !input.trim()}
+                  disabled={sending || uploadingAttachments || (!input.trim() && attachments.length === 0)}
                   className="chat-composer-send"
                   aria-label="发送消息"
                 >

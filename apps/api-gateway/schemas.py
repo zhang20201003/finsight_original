@@ -1,5 +1,5 @@
-from pydantic import BaseModel
-from typing import Optional
+from pydantic import BaseModel, Field
+from typing import Any, Optional
 from datetime import datetime
 
 
@@ -45,10 +45,36 @@ class ChatContext(BaseModel):
     page: Optional[ChatContextPage] = None
 
 
+class ChatAttachmentUpload(BaseModel):
+    filename: str
+    content_type: str
+    data_url: str
+
+
+class ChatAttachment(BaseModel):
+    id: str
+    filename: str
+    content_type: str
+    size: int
+    path: str
+    url: Optional[str] = None
+    kind: str = "image"
+    metadata: Optional[dict[str, Any]] = None
+
+
+class ChatAttachmentUploadRequest(BaseModel):
+    files: list[ChatAttachmentUpload]
+
+
+class ChatAttachmentUploadResponse(BaseModel):
+    attachments: list[ChatAttachment]
+
+
 class ChatRequest(BaseModel):
     message: str
     display_message: Optional[str] = None
     context: Optional[ChatContext] = None
+    attachments: list[ChatAttachment] = Field(default_factory=list)
 
 
 class ChatResponse(BaseModel):

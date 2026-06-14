@@ -19,6 +19,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from provenance_utils import (
+    is_missing,
+    load_provenance_lookup,
+    normalize_evidence_package,
+    normalize_evidence_record,
+)
+
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 RESOLVE_SCRIPT = SCRIPT_DIR / "resolve_company.py"
@@ -273,7 +280,7 @@ def value_to_yi(value: Any, unit: str | None, metric_key: str | None = None) -> 
     if not isinstance(value, (int, float)) or not math.isfinite(value):
         return value
     unit = str(unit or "").strip()
-    if unit in {"元", "人民币元", "CNY"}:
+    if unit in {"元", "人民币元", "CNY", "千元"}:
         return value / 100_000_000
     if unit in {"万元"}:
         return value / 10_000
@@ -359,7 +366,9 @@ def build_metric_snapshot(company_dir: Path, resolved: dict[str, Any], year: int
     operating_cost = metric_value(metrics, "operating_cost", str(year))
     if isinstance(operating_revenue, (int, float)) and operating_revenue:
         if isinstance(operating_cost, (int, float)):
-            gross_margin = (operating_revenue - operating_cost) / operating_revenue * 100
+            # 营业成本在现金流量表中可能为负值，需取绝对值
+            operating_cost_abs = abs(operating_cost)
+            gross_margin = (operating_revenue - operating_cost_abs) / operating_revenue * 100
             metrics["gross_margin"] = {
                 "canonical_name": "gross_margin",
                 "display_name": "毛利率",
@@ -368,7 +377,7 @@ def build_metric_snapshot(company_dir: Path, resolved: dict[str, Any], year: int
                 "sources": {
                     str(year): {
                         "derived_from": ["operating_revenue", "operating_cost"],
-                        "formula": "(营业收入-营业成本)/营业收入",
+                        "formula": "(营业收入-|营业成本|)/营业收入",
                     }
                 },
                 "quality": "derived",
@@ -462,6 +471,7 @@ def clean_source_value(value: Any) -> Any:
 def build_evidence_package(company_dir: Path, snapshot: dict[str, Any], resolved: dict[str, Any], year: int) -> dict[str, Any]:
     existing = evidence_by_metric(company_dir)
     task_id = resolved["report"].get("task_id")
+    lookup = load_provenance_lookup(company_dir, year)
     financial_evidence: dict[str, Any] = {}
     for key, item in sorted(snapshot.get("metrics", {}).items()):
         evidence = list(existing.get(key, []))
@@ -473,7 +483,10 @@ def build_evidence_package(company_dir: Path, snapshot: dict[str, Any], resolved
         source = sources.get(str(year)) or sources.get(f"{year}-12-31") or {}
         if not evidence and source:
             table_index = clean_source_value(source.get("table_index", "未返回"))
-            page = clean_source_value(source.get("pdf_page_number", source.get("pdf_page", "未返回")))
+            page = source.get("pdf_page_number")
+            if is_missing(page):
+                page = source.get("pdf_page", "未返回")
+            page = clean_source_value(page)
             md_line = clean_source_value(source.get("md_line", source.get("line", "未返回")))
             source_task_id = clean_source_value(source.get("task_id") or task_id or "未返回")
             evidence = [{
@@ -482,6 +495,7 @@ def build_evidence_package(company_dir: Path, snapshot: dict[str, Any], resolved
                 "period": str(year),
                 "task_id": source_task_id,
                 "pdf_page_number": page,
+                "pdf_page": source.get("pdf_page"),
                 "table_index": table_index,
                 "md_line": md_line,
                 "source_kind": source.get("file", "metrics"),
@@ -501,8 +515,21 @@ def build_evidence_package(company_dir: Path, snapshot: dict[str, Any], resolved
                     else None
                 ),
             }]
-        financial_evidence[key] = {"evidence": evidence[:8]}
-    return {
+        financial_evidence[key] = {
+            "evidence": [
+                normalize_evidence_record(
+                    ev,
+                    lookup=lookup,
+                    default_task_id=task_id,
+                    metric_key=key,
+                    period=str(year),
+                    url_builder=public_api_url,
+                )
+                for ev in evidence[:8]
+                if isinstance(ev, dict)
+            ]
+        }
+    package = {
         "schema_version": 1,
         "generated_by": "run_analysis_report.py",
         "generated_at": datetime.now().isoformat(timespec="seconds"),
@@ -510,6 +537,32 @@ def build_evidence_package(company_dir: Path, snapshot: dict[str, Any], resolved
         "report_year": year,
         "financial_evidence": financial_evidence,
     }
+    return normalize_evidence_package(
+        package,
+        snapshot=snapshot,
+        lookup=lookup,
+        default_task_id=task_id,
+        year=year,
+        aliases=ALIASES,
+        url_builder=public_api_url,
+    )
+
+
+def section_drafts_have_stale_evidence(path: Path) -> bool:
+    if not path.exists():
+        return False
+    text = path.read_text(encoding="utf-8")
+    stale_tokens = (
+        ":pNone",
+        ":pnull",
+        ":punknown",
+        ":p未返回",
+        "/None",
+        "/null",
+        "/unknown",
+        "/未返回",
+    )
+    return any(token in text for token in stale_tokens)
 
 
 def status_from_paths(paths: dict[str, Any], keys: list[str]) -> str:
@@ -748,7 +801,22 @@ def main() -> int:
     else:
         snapshot = load_json(snapshot_path)
     if not args.reuse_checkpoint or not evidence_path.exists():
-        dump_json(evidence_path, build_evidence_package(company_dir, snapshot, resolved, args.year))
+        evidence_package = build_evidence_package(company_dir, snapshot, resolved, args.year)
+    else:
+        evidence_package = load_json(evidence_path)
+    normalized_evidence = normalize_evidence_package(
+        evidence_package,
+        snapshot=snapshot,
+        lookup=load_provenance_lookup(company_dir, args.year),
+        default_task_id=resolved["report"].get("task_id"),
+        year=args.year,
+        aliases=ALIASES,
+        url_builder=public_api_url,
+    )
+    evidence_changed = normalized_evidence != evidence_package
+    if evidence_changed or not evidence_path.exists():
+        dump_json(evidence_path, normalized_evidence)
+    evidence_package = normalized_evidence
     if not args.reuse_checkpoint or not outline_path.exists():
         dump_json(outline_path, build_outline(snapshot, load_json(preflight_path), args.year))
     if not args.reuse_checkpoint or not peer_metrics_path.exists():
@@ -833,7 +901,8 @@ def main() -> int:
 
     draft_path = work_dir / "section_drafts.json"
     draft_validation_path = work_dir / "section_drafts_validation.json"
-    if not args.reuse_checkpoint or not draft_path.exists():
+    refresh_stale_drafts = args.reuse_checkpoint and section_drafts_have_stale_evidence(draft_path)
+    if not args.reuse_checkpoint or not draft_path.exists() or refresh_stale_drafts:
         draft = run_json([
             sys.executable,
             str(GENERATE_DRAFTS_SCRIPT),
@@ -847,6 +916,11 @@ def main() -> int:
             str(draft_validation_path),
         ])
         result["steps"]["generate_section_drafts"] = draft
+        if refresh_stale_drafts:
+            result["steps"]["generate_section_drafts"]["json"] = {
+                **(result["steps"]["generate_section_drafts"].get("json") or {}),
+                "refreshed_stale_evidence_ids": True,
+            }
         draft_payload = draft.get("json") if isinstance(draft.get("json"), dict) else {}
         if not draft["ok"] or not draft_payload.get("ok"):
             result["ok"] = False

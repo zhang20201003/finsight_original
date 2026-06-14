@@ -23,6 +23,15 @@ class ChatMessage(SQLModel, table=True):
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 
+class ChatSessionMemory(SQLModel, table=True):
+    profile: str = Field(primary_key=True)
+    session_id: str = Field(primary_key=True, index=True)
+    summary: str = Field(default="")
+    last_message_id: Optional[int] = Field(default=None, index=True)
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
 class Achievement(SQLModel, table=True):
     id: str = Field(primary_key=True)
     name: str

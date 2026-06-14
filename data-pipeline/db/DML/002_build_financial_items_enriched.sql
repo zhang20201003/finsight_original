@@ -32,6 +32,68 @@ $$;
 COMMENT ON FUNCTION pdf2md.financial_parse_raw_numeric(TEXT)
 IS 'Parse a single raw financial cell into numeric form. Used by the enriched layer so standardized values are derived from raw_value rather than from possibly pre-scaled extracted value.';
 
+INSERT INTO pdf2md.financial_normalization_rules (
+    rule_id, rule_type, rule_version, description, preserves_raw_value, confidence_default, notes
+) VALUES
+    ('canonical_import_fallback', 'canonical', 'weak-v1-20260521', 'canonical_name 由入库脚本 fallback 映射得到。', true, 'medium', '作为弱语义标签，不视为 PDF 原文。'),
+    ('canonical_source_json', 'canonical', 'weak-v1-20260521', 'canonical_name 来自原始 raw_item JSON。', true, 'high', '作为语义标签，不替换 item_name_raw。'),
+    ('canonical_unmapped', 'canonical', 'weak-v1-20260521', '未找到 canonical_name。', true, 'none', '跨公司分析时需谨慎。'),
+    ('period_annual_year_to_range', 'period', 'weak-v1-20260521', '利润表/现金流量表 period_key_raw 为 YYYY，且 report_period=FY，派生年度期间 YYYY-01-01 至 YYYY-12-31。', true, 'high', '原始 period_key_raw 保留。'),
+    ('period_balance_date_identity', 'period', 'weak-v1-20260521', '资产负债表 period_key_raw 为 YYYY-MM-DD，作为时点 period_end_date。', true, 'high', '原始 period_key_raw 保留。'),
+    ('period_unparsed', 'period', 'weak-v1-20260521', '期间无法按当前规则解析，只保留原始 period_key_raw。', true, 'low', '后续可补充季度/半年报规则。'),
+    ('unit_cny_thousand_to_cny', 'unit', 'weak-v1-20260521', '原始单位包含人民币千元，标准单位为元，scale=1000；标准化值优先由 raw_value 解析后换算，避免 value 已预缩放时二次放大。', true, 'high', '保留 unit_raw、raw_value 和 value_extracted；value_standardized 是派生值。'),
+    ('unit_cny_yuan_identity', 'unit', 'weak-v1-20260521', '原始单位为元，标准单位仍为元，scale=1。', true, 'high', '保留 unit_raw 和 value_extracted。'),
+    ('unit_per_share_identity', 'unit', 'weak-v1-20260521', '原始单位为元/股，标准单位仍为元/股，scale=1。', true, 'high', '每股指标不与金额指标混合比较。'),
+    ('unit_raw_missing', 'unit', 'weak-v1-20260521', '原始单位为空，暂不生成标准化金额。', true, 'none', '需要回看 PDF 或表格上下文后才能确认。'),
+    ('unit_unmapped', 'unit', 'weak-v1-20260521', '原始单位非空但未纳入当前规则，暂不生成标准化金额。', true, 'low', '避免误换算。')
+ON CONFLICT (rule_id) DO UPDATE SET
+    rule_type = EXCLUDED.rule_type,
+    rule_version = EXCLUDED.rule_version,
+    description = EXCLUDED.description,
+    preserves_raw_value = EXCLUDED.preserves_raw_value,
+    confidence_default = EXCLUDED.confidence_default,
+    notes = EXCLUDED.notes;
+
+DELETE FROM pdf2md.financial_items_enriched e
+WHERE (
+    e.source_table = 'financial_balance_sheet_items'
+    AND NOT EXISTS (
+        SELECT 1
+        FROM pdf2md.financial_balance_sheet_items s
+        WHERE s.task_id = e.task_id
+          AND s.statement_id = e.statement_id
+          AND s.item_index = e.item_index
+          AND s.period_key = e.period_key_raw
+    )
+)
+OR (
+    e.source_table = 'financial_income_statement_items'
+    AND NOT EXISTS (
+        SELECT 1
+        FROM pdf2md.financial_income_statement_items s
+        WHERE s.task_id = e.task_id
+          AND s.statement_id = e.statement_id
+          AND s.item_index = e.item_index
+          AND s.period_key = e.period_key_raw
+    )
+)
+OR (
+    e.source_table = 'financial_cash_flow_statement_items'
+    AND NOT EXISTS (
+        SELECT 1
+        FROM pdf2md.financial_cash_flow_statement_items s
+        WHERE s.task_id = e.task_id
+          AND s.statement_id = e.statement_id
+          AND s.item_index = e.item_index
+          AND s.period_key = e.period_key_raw
+    )
+)
+OR e.source_table NOT IN (
+    'financial_balance_sheet_items',
+    'financial_income_statement_items',
+    'financial_cash_flow_statement_items'
+);
+
 WITH source_items AS (
     SELECT
         'financial_balance_sheet_items'::text AS source_table,
@@ -64,6 +126,10 @@ enriched AS (
         s.stock_name,
         s.exchange,
         c.industry,
+        coalesce(nc.identity_kind, CASE WHEN nullif(s.stock_code, '') IS NOT NULL THEN 'a_share' ELSE NULL END) AS identity_kind,
+        nc.market,
+        nc.security_code,
+        nc.synthetic_code,
         s.filing_id,
         s.parse_run_id,
         s.report_year,
@@ -178,13 +244,16 @@ enriched AS (
     FROM source_items s
     LEFT JOIN pdf2md.companies c
         ON s.company_id = c.company_id
+    LEFT JOIN pdf2md.non_a_share_companies nc
+        ON s.company_id = nc.company_id
     LEFT JOIN pdf2md.document_tables dt
         ON s.task_id = dt.task_id
        AND s.source_table_index = dt.table_index
 )
 INSERT INTO pdf2md.financial_items_enriched (
     enriched_id, source_table, task_id, statement_id, item_index, period_key_raw,
-    company_id, stock_code, stock_name, exchange, industry, filing_id, parse_run_id,
+    company_id, stock_code, stock_name, exchange, industry, identity_kind, market,
+    security_code, synthetic_code, filing_id, parse_run_id,
     report_year, report_period, statement_type, statement_name, scope, scope_name,
     item_name_raw, canonical_label, canonical_source, canonical_rule_id,
     metric_family, metric_family_rule_id, value_extracted, raw_value, unit_raw,
@@ -195,7 +264,8 @@ INSERT INTO pdf2md.financial_items_enriched (
 )
 SELECT
     enriched_id, source_table, task_id, statement_id, item_index, period_key_raw,
-    company_id, stock_code, stock_name, exchange, industry, filing_id, parse_run_id,
+    company_id, stock_code, stock_name, exchange, industry, identity_kind, market,
+    security_code, synthetic_code, filing_id, parse_run_id,
     report_year, report_period, statement_type, statement_name, scope, scope_name,
     item_name_raw, canonical_label, canonical_source, canonical_rule_id,
     metric_family, metric_family_rule_id, value_extracted, raw_value, unit_raw,
@@ -211,6 +281,10 @@ DO UPDATE SET
     stock_name = EXCLUDED.stock_name,
     exchange = EXCLUDED.exchange,
     industry = EXCLUDED.industry,
+    identity_kind = EXCLUDED.identity_kind,
+    market = EXCLUDED.market,
+    security_code = EXCLUDED.security_code,
+    synthetic_code = EXCLUDED.synthetic_code,
     filing_id = EXCLUDED.filing_id,
     parse_run_id = EXCLUDED.parse_run_id,
     report_year = EXCLUDED.report_year,

@@ -1,33 +1,67 @@
-import { BrowserRouter, Routes, Route } from 'react-router-dom'
+import { lazy, Suspense } from 'react'
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import Layout from './components/layout/Layout'
-import Dashboard from './pages/Dashboard'
-import SearchDownload from './pages/SearchDownload'
-import PdfParsing from './pages/PdfParsing'
-import AnalysisReport from './pages/AnalysisReport'
-import FactVerification from './pages/FactVerification'
-import Tracking from './pages/Tracking'
-import LegalCompliance from './pages/LegalCompliance'
-import ChatPage from './pages/ChatPage'
-import Settings from './pages/Settings'
-import Help from './pages/Help'
+import { LoginPage, AuthProvider, ProtectedRoute } from './pages/Login'
+import { AutoLogin } from './components/AutoLogin'
+
+const Dashboard = lazy(() => import('./pages/Dashboard'))
+const SearchDownload = lazy(() => import('./pages/SearchDownload'))
+const PdfParsing = lazy(() => import('./pages/PdfParsing'))
+const AnalysisReport = lazy(() => import('./pages/AnalysisReport'))
+const FactVerification = lazy(() => import('./pages/FactVerification'))
+const Tracking = lazy(() => import('./pages/Tracking'))
+const LegalCompliance = lazy(() => import('./pages/LegalCompliance'))
+const ChatPage = lazy(() => import('./pages/ChatPage'))
+const Settings = lazy(() => import('./pages/Settings'))
+const Help = lazy(() => import('./pages/Help'))
+
+const demoAutoLoginEnabled = import.meta.env.VITE_FINSIGHT_DEMO_AUTO_LOGIN !== '0'
+
+function PageFallback() {
+  return (
+    <div className="flex min-h-[240px] items-center justify-center text-sm font-semibold text-text-muted">
+      页面加载中...
+    </div>
+  )
+}
 
 export default function App() {
   return (
-    <BrowserRouter>
-      <Routes>
-        <Route element={<Layout />}>
-          <Route path="/" element={<Dashboard />} />
-          <Route path="/search" element={<SearchDownload />} />
-          <Route path="/parse" element={<PdfParsing />} />
-          <Route path="/analysis" element={<AnalysisReport />} />
-          <Route path="/verify" element={<FactVerification />} />
-          <Route path="/tracking" element={<Tracking />} />
-          <Route path="/legal" element={<LegalCompliance />} />
-          <Route path="/settings" element={<Settings />} />
-          <Route path="/help" element={<Help />} />
-          <Route path="/chat" element={<ChatPage />} />
-        </Route>
-      </Routes>
-    </BrowserRouter>
+    <AuthProvider>
+      <BrowserRouter>
+        <Suspense fallback={<PageFallback />}>
+          <Routes>
+            {/* 自动登录路由 - 展示模式默认路由 */}
+            <Route path="/auto-login" element={<AutoLogin />} />
+
+            {/* 公开路由 - 手动登录页面 */}
+            <Route path="/login" element={<LoginPage />} />
+
+            {/* 受保护的路由 - 需要登录 */}
+            <Route element={<ProtectedRoute><Layout /></ProtectedRoute>}>
+              <Route path="/" element={<Dashboard />} />
+              <Route path="/search" element={<SearchDownload />} />
+              <Route path="/parse" element={<PdfParsing />} />
+              <Route path="/analysis" element={<AnalysisReport />} />
+              <Route path="/verify" element={<FactVerification />} />
+              <Route path="/tracking" element={<Tracking />} />
+              <Route path="/legal" element={<LegalCompliance />} />
+              <Route path="/chat" element={<ChatPage />} />
+              <Route path="/help" element={<Help />} />
+
+              {/* 系统设置 - 需要管理员权限 */}
+              <Route path="/settings" element={
+                <ProtectedRoute permission="system.config">
+                  <Settings />
+                </ProtectedRoute>
+              } />
+            </Route>
+
+            {/* 默认保留展示模式；生产可通过 VITE_FINSIGHT_DEMO_AUTO_LOGIN=0 关闭 */}
+            <Route path="*" element={<Navigate to={demoAutoLoginEnabled ? '/auto-login' : '/login'} replace />} />
+          </Routes>
+        </Suspense>
+      </BrowserRouter>
+    </AuthProvider>
   )
 }

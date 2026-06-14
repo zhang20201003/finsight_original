@@ -22,6 +22,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from provenance_utils import (
+    evidence_id_from_record,
+    is_missing,
+    load_provenance_lookup,
+    normalize_evidence_package,
+    normalize_evidence_record,
+)
+
 
 TEMPLATE_JSON = Path(__file__).resolve().parent.parent / "templates" / "finsight_analysis_report_v1.1.json"
 SECTION_DRAFT_SCHEMA_JSON = Path(__file__).resolve().parent.parent / "templates" / "section_drafts.schema.json"
@@ -238,6 +246,16 @@ def fmt_num(value: Any, suffix: str = "") -> str:
     return f"{value}{suffix}"
 
 
+def is_positive_int_token(value: Any) -> bool:
+    text = str(value).strip()
+    return bool(re.fullmatch(r"\d+", text)) and int(text) > 0
+
+
+def is_nonnegative_int_token(value: Any) -> bool:
+    text = str(value).strip()
+    return bool(re.fullmatch(r"\d+", text))
+
+
 MONETARY_METRIC_KEYS = {
     "operating_revenue",
     "total_operating_revenue",
@@ -417,6 +435,7 @@ def build_evidence_package(company_dir: Path | None, snapshot: dict[str, Any], p
             key = item.get("metric_key") or item.get("canonical_name") or item.get("metric_name")
             if key:
                 existing.setdefault(str(key), []).append(item)
+    lookup = load_provenance_lookup(company_dir, preflight.get("report_year") or 2025)
 
     alias_map = {
         "net_profit_parent": ["parent_net_profit"],
@@ -461,24 +480,50 @@ def build_evidence_package(company_dir: Path | None, snapshot: dict[str, Any], p
             if source:
                 task_id = preflight.get("task_id", "未返回")
                 table_index = source.get("table_index", "未返回")
+                pdf_page_number = source.get("pdf_page_number")
+                if is_missing(pdf_page_number):
+                    pdf_page_number = source.get("pdf_page", "未返回")
                 evidence = [{
                     "metric_key": key,
                     "period": "2025",
                     "task_id": task_id,
                     "table_index": table_index,
-                    "md_line": source.get("line", "未返回"),
-                    "pdf_page_number": source.get("pdf_page_number", source.get("pdf_page", "未返回")),
-                    "open_pdf_page_url": public_api_url(f"/api/pdf_page/{task_id}/{source.get('pdf_page_number')}") if task_id != "未返回" and source.get("pdf_page_number") else None,
-                    "open_source_table_url": public_api_url(f"/api/source/{task_id}/table/{table_index}") if task_id != "未返回" and table_index != "未返回" else None,
+                    "md_line": source.get("md_line", source.get("line", "未返回")),
+                    "pdf_page_number": pdf_page_number,
+                    "pdf_page": source.get("pdf_page"),
+                    "open_pdf_page_url": public_api_url(f"/api/pdf_page/{task_id}/{pdf_page_number}") if task_id != "未返回" and is_positive_int_token(pdf_page_number) else None,
+                    "open_source_table_url": public_api_url(f"/api/source/{task_id}/table/{table_index}") if task_id != "未返回" and is_nonnegative_int_token(table_index) else None,
                 }]
-        financial_evidence[key] = {"evidence": evidence[:6]}
+        financial_evidence[key] = {
+            "evidence": [
+                normalize_evidence_record(
+                    ev,
+                    lookup=lookup,
+                    default_task_id=preflight.get("task_id"),
+                    metric_key=key,
+                    period="2025",
+                    url_builder=public_api_url,
+                )
+                for ev in evidence[:6]
+                if isinstance(ev, dict)
+            ]
+        }
 
-    return {
+    package = {
         "schema_version": 1,
         "generated_by": "render_report_from_checkpoint.py:auto_recovery",
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "financial_evidence": financial_evidence,
     }
+    return normalize_evidence_package(
+        package,
+        snapshot=snapshot,
+        lookup=lookup,
+        default_task_id=preflight.get("task_id"),
+        year=preflight.get("report_year") or 2025,
+        aliases=alias_map,
+        url_builder=public_api_url,
+    )
 
 
 def build_outline(snapshot: dict[str, Any]) -> dict[str, Any]:
@@ -526,23 +571,41 @@ def build_outline(snapshot: dict[str, Any]) -> dict[str, Any]:
 
 
 def first_evidence(evidence_package: dict[str, Any], metric_key: str) -> dict[str, Any]:
-    item = evidence_package.get("financial_evidence", {}).get(metric_key, {})
-    evidence = item.get("evidence") or []
-    if evidence:
-        return evidence[0]
+    aliases = {
+        "net_profit_parent": ["parent_net_profit"],
+        "net_operating_cash_flow": ["operating_cash_flow_net"],
+        "monetary_funds": ["monetary_capital"],
+        "capital_expenditure": ["cash_for_purchases"],
+        "gross_margin": ["gross_profit_margin"],
+        "debt_to_asset_ratio": ["asset_liability_ratio"],
+    }
+    financial = evidence_package.get("financial_evidence", {})
+    for key in [metric_key] + aliases.get(metric_key, []):
+        item = financial.get(key, {}) if isinstance(financial, dict) else {}
+        evidence = item.get("evidence") or []
+        if evidence:
+            return evidence[0]
     return {}
 
 
 def evidence_id(evidence_package: dict[str, Any], metric_key: str) -> str:
     ev = first_evidence(evidence_package, metric_key)
-    if not ev:
-        return f"{metric_key}:missing"
-    period = ev.get("period", "unknown")
-    table_raw = ev.get("table_index", "unknown")
-    page_raw = ev.get("pdf_page_number", ev.get("pdf_page", "unknown"))
-    table_index = "unknown" if table_raw in {None, "", "None", "未返回"} else table_raw
-    page = "unknown" if page_raw in {None, "", "None", "未返回"} else page_raw
-    return f"{metric_key}:{period}:p{page}:t{table_index}"
+    return evidence_id_from_record(metric_key, ev)
+
+
+def refresh_section_evidence_ids(section: dict[str, Any], evidence_package: dict[str, Any]) -> None:
+    raw_ids = section.get("evidence_ids")
+    if not isinstance(raw_ids, list):
+        return
+    refreshed: list[str] = []
+    for raw in raw_ids:
+        text = str(raw)
+        metric_key = text.split(":", 1)[0] if ":" in text else ""
+        if metric_key and first_evidence(evidence_package, metric_key):
+            text = evidence_id(evidence_package, metric_key)
+        if text not in refreshed:
+            refreshed.append(text)
+    section["evidence_ids"] = refreshed
 
 
 def citation_line(evidence_package: dict[str, Any], metric_key: str) -> str:
@@ -553,14 +616,15 @@ def citation_line(evidence_package: dict[str, Any], metric_key: str) -> str:
     page = ev.get("pdf_page_number", ev.get("pdf_page", "未返回"))
     table = ev.get("table_index", "未返回")
     line = ev.get("md_line", "未返回")
-    url = ev.get("open_pdf_page_url") or (
-        public_api_url(f"/api/pdf_page/{task_id}/{page}") if task_id != "未返回" and page != "未返回" else ""
-    )
+    raw_pdf_url = ev.get("open_pdf_page_url")
+    url = ""
+    if task_id != "未返回" and is_positive_int_token(page):
+        url = str(raw_pdf_url or public_api_url(f"/api/pdf_page/{task_id}/{page}"))
     page_source = (
-        public_api_url(f"/api/source/{task_id}/page/{page}") if task_id != "未返回" and page != "未返回" else ""
+        public_api_url(f"/api/source/{task_id}/page/{page}") if task_id != "未返回" and is_positive_int_token(page) else ""
     )
     table_source = (
-        public_api_url(f"/api/source/{task_id}/table/{table}") if task_id != "未返回" and table != "未返回" else ""
+        public_api_url(f"/api/source/{task_id}/table/{table}") if task_id != "未返回" and is_nonnegative_int_token(table) else ""
     )
     links = []
     if url:
@@ -753,6 +817,7 @@ def build_sections(
             hydrated = [section for section in ordered if isinstance(section, dict)]
             for section in hydrated:
                 ensure_narrative_blocks(section)
+                refresh_section_evidence_ids(section, evidence_package)
             return hydrated
 
     revenue = fmt_num(metric_value(snapshot, "operating_revenue"), "亿元")
@@ -1156,7 +1221,13 @@ def render_markdown(
 def inline_markdown(text: str) -> str:
     text = html.escape(text)
     text = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", text)
-    text = re.sub(r"\[([^\[\]]+?)\]\(([^()\s]+?)\)", r'<a href="\2">\1</a>', text)
+    def link_repl(match: re.Match[str]) -> str:
+        label = match.group(1)
+        url = match.group(2)
+        attrs = ' target="_blank" rel="noopener noreferrer"' if "/api/pdf_page/" in url or "/api/source/" in url else ""
+        return f'<a href="{url}"{attrs}>{label}</a>'
+
+    text = re.sub(r"\[([^\[\]]+?)\]\(([^()\s]+?)\)", link_repl, text)
     return text
 
 
@@ -1572,6 +1643,24 @@ def main() -> int:
     evidence_package = load_json_if_exists(work_dir / "evidence_package.json")
     if not evidence_package.get("financial_evidence"):
         evidence_package = build_evidence_package(company_dir, snapshot, preflight)
+        dump_json(work_dir / "evidence_package.json", evidence_package)
+    else:
+        evidence_package = normalize_evidence_package(
+            evidence_package,
+            snapshot=snapshot,
+            lookup=load_provenance_lookup(company_dir, preflight.get("report_year") or snapshot.get("report_year") or 2025),
+            default_task_id=preflight.get("task_id") or snapshot.get("task_id"),
+            year=preflight.get("report_year") or snapshot.get("report_year") or 2025,
+            aliases={
+                "net_profit_parent": ["parent_net_profit"],
+                "net_operating_cash_flow": ["operating_cash_flow_net"],
+                "monetary_funds": ["monetary_capital"],
+                "capital_expenditure": ["cash_for_purchases"],
+                "gross_margin": ["gross_profit_margin"],
+                "debt_to_asset_ratio": ["asset_liability_ratio"],
+            },
+            url_builder=public_api_url,
+        )
         dump_json(work_dir / "evidence_package.json", evidence_package)
 
     outline = load_json_if_exists(work_dir / "analysis_outline.json")

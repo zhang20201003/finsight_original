@@ -57,6 +57,7 @@ class SemanticData:
     subject_profile: Optional[Dict[str, Any]]
     facts: Optional[Dict[str, Any]]
     claims: Optional[Dict[str, Any]]
+    document_links: Optional[Dict[str, Any]]
     note_links: Optional[Dict[str, Any]]
 
 
@@ -153,42 +154,43 @@ class WikiDataAccessor:
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
 
+    def _load_metric_json(self, company: CompanyInfo, filename: str) -> Optional[Dict]:
+        """按当前 Wiki 契约读取指标：report 专属 -> latest -> 旧兼容路径。"""
+        candidates = [
+            company.company_path / "metrics" / "reports" / company.primary_report_id / filename,
+            company.company_path / "metrics" / "latest" / filename,
+            company.company_path / "metrics" / filename,
+        ]
+        for path in candidates:
+            if path.exists():
+                with open(path, "r", encoding="utf-8") as f:
+                    return json.load(f)
+        return None
+
     # ============================================================
     # 第三层：财务指标 (metrics/*.json) — 最高优先级
     # ============================================================
 
     def load_three_statements(self, company_id: str) -> Optional[Dict]:
-        """读取三表数据"""
+        """读取三表数据，优先 metrics/reports/<primary_report_id>/，再 latest/，最后旧路径。"""
         company = self.get_company_by_id(company_id)
         if not company:
             return None
-        path = company.company_path / "metrics" / "three_statements.json"
-        if not path.exists():
-            return None
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
+        return self._load_metric_json(company, "three_statements.json")
 
     def load_key_metrics(self, company_id: str) -> Optional[Dict]:
-        """读取关键指标"""
+        """读取关键指标，优先 metrics/reports/<primary_report_id>/，再 latest/，最后旧路径。"""
         company = self.get_company_by_id(company_id)
         if not company:
             return None
-        path = company.company_path / "metrics" / "key_metrics.json"
-        if not path.exists():
-            return None
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
+        return self._load_metric_json(company, "key_metrics.json")
 
     def load_validation(self, company_id: str) -> Optional[Dict]:
-        """读取校验结果"""
+        """读取校验结果，优先 metrics/reports/<primary_report_id>/，再 latest/，最后旧路径。"""
         company = self.get_company_by_id(company_id)
         if not company:
             return None
-        path = company.company_path / "metrics" / "validation.json"
-        if not path.exists():
-            return None
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
+        return self._load_metric_json(company, "validation.json")
 
     def load_all_metrics(self, company_id: str) -> Optional[FinancialMetrics]:
         """加载全部财务指标"""
@@ -266,6 +268,7 @@ class WikiDataAccessor:
             subject_profile=_load("subject_profile.json"),
             facts=_load("facts.json"),
             claims=_load("claims.json"),
+            document_links=_load("document_links.json"),
             note_links=_load("note_links.json"),
         )
 

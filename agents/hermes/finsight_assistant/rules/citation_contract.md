@@ -63,6 +63,8 @@ refs = json.loads(result["output"])
 3. `document_full.json` 的 `content_list_enhanced.tables` 是 table_index -> pdf_page_number 的权威来源。
 4. `local_citations.py` 已集成上述三个来源的回溯逻辑，**必须调用**，不得手写猜测页码。
 5. 若 `local_citations.py` 返回空 refs，必须写明"PDF 页码未返回/证据链不完整"。
+6. 纯 `report.md` 原文引用以 `md_line` 附近向上最近的 `[PDF_PAGE: n]` 作为 Markdown 到 PDF 的权威页码锚点；结构化证据来自 `metrics/*.json`、`evidence/*.json`、`semantic/document_links.json` 或 `semantic/note_links.json` 时，优先使用结构化记录自带的 `pdf_page_number` 和 `table_index`。
+7. 表格跨页或页码标记轻微漂移时，邻近页差异可接受；但必须保留 `table_index` 和 `/api/source/{task_id}/table/{table_index}` 表格入口。若结构化页码与 `report.md` 锚点不同，标注 `pdf_page_conflict`、`table_pdf_page` 或 `table_index_conflict`，不得把 fallback 页码伪装成结构化来源页。
 
 ## 对话引用格式
 
@@ -93,6 +95,7 @@ refs = json.loads(result["output"])
 
 每次回答前必须检查：
 
+- [ ] 普通问答是否优先用 Markdown 列表、紧凑表格或短分节展示，而不是大段纯文字。
 - [ ] 是否出现关键数字但没有引用来源。
 - [ ] 是否出现风险/经营判断但没有至少一个支撑证据。
 - [ ] 引用来源是否能回到 Wiki 文件、PostgreSQL 表、PDF 页码、表格编号、Markdown 行或 task_id。

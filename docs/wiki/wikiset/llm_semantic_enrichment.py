@@ -136,6 +136,15 @@ def load_local_provider() -> dict[str, Any]:
         provider["timeoutSeconds"] = int(os.environ["FINSIGHT_LLM_SEMANTIC_TIMEOUT"])
     if os.environ.get("FINSIGHT_LLM_SEMANTIC_MAX_TOKENS"):
         provider["maxTokens"] = int(os.environ["FINSIGHT_LLM_SEMANTIC_MAX_TOKENS"])
+    if os.environ.get("FINSIGHT_LLM_SEMANTIC_TEMPERATURE"):
+        provider["temperature"] = float(os.environ["FINSIGHT_LLM_SEMANTIC_TEMPERATURE"])
+    if os.environ.get("FINSIGHT_LLM_SEMANTIC_CHAT_TEMPLATE_KWARGS"):
+        try:
+            chat_template_kwargs = json.loads(os.environ["FINSIGHT_LLM_SEMANTIC_CHAT_TEMPLATE_KWARGS"])
+            if isinstance(chat_template_kwargs, dict):
+                provider["chatTemplateKwargs"] = chat_template_kwargs
+        except json.JSONDecodeError:
+            pass
 
     provider["baseUrl"] = str(provider.get("baseUrl") or "").strip().rstrip("/")
     provider["model"] = str(provider.get("model") or "").strip()

@@ -493,19 +493,15 @@ body {
   border-radius: var(--radius);
   margin: 24px 0;
   overflow: hidden;
-  transition: var(--transition);
+  scroll-margin-top: 24px;
 }
-.section:hover { border-color: rgba(59,130,246,0.3); }
 .section-header {
   padding: 20px 24px;
   border-bottom: 1px solid var(--border-color);
   display: flex;
   align-items: center;
   gap: 12px;
-  cursor: pointer;
-  transition: var(--transition);
 }
-.section-header:hover { background: var(--bg-card-hover); }
 .section-number {
   width: 36px;
   height: 36px;
@@ -532,26 +528,10 @@ body {
   margin: 0;
   line-height: 1.35;
 }
-.section-toggle {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: var(--bg-primary);
-  border: 1px solid var(--border-color);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-muted);
-  transition: var(--transition);
-  cursor: pointer;
-}
-.section-toggle:hover { background: var(--accent-blue); color: white; border-color: var(--accent-blue); }
 .section-content {
   padding: 24px;
-  display: none;
+  display: block;
 }
-.section-content.active { display: block; }
-.section-content.default-open { display: block; }
 
 /* Subsection */
 .subsection {
@@ -851,7 +831,7 @@ body {
 /* Print styles */
 @media print {
   body { background: white; color: #1f2937; }
-  .progress-bar, .section-toggle { display: none !important; }
+  .progress-bar { display: none !important; }
   .main-content { margin-left: 0 !important; }
   .section { border: 1px solid #e5e7eb; break-inside: avoid; }
   .section-content { display: block !important; }
@@ -938,21 +918,6 @@ document.addEventListener('DOMContentLoaded', function() {
     initPeerComparisonChart();
     initProfitabilityWaterfall();
   }
-  
-  // Section toggle functionality
-  document.querySelectorAll('.section-header').forEach(header => {
-    header.addEventListener('click', function() {
-      const content = this.nextElementSibling;
-      const toggle = this.querySelector('.section-toggle');
-      if (content.classList.contains('active') || content.classList.contains('default-open')) {
-        content.classList.remove('active', 'default-open');
-        toggle.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>';
-      } else {
-        content.classList.add('active');
-        toggle.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 15l-6-6-6 6"/></svg>';
-      }
-    });
-  });
   
   // Progress bar
   window.addEventListener('scroll', function() {
@@ -1138,12 +1103,17 @@ function initAssetStructureChart() {
       },
       label: {
         show: true,
-        color: chartText,
+        color: '#0f172a',
         fontSize: 11,
+        backgroundColor: 'rgba(241,245,249,0.92)',
+        borderColor: 'rgba(148,163,184,0.4)',
+        borderWidth: 1,
+        borderRadius: 4,
+        padding: [3, 6],
         formatter: function(p) { return p.name + '\\n' + p.percent + '%'; }
       },
       emphasis: {
-        label: { show: true, fontSize: 13, fontWeight: 'bold' },
+        label: { show: true, fontSize: 13, fontWeight: 'bold', color: '#0f172a', backgroundColor: 'rgba(241,245,249,0.95)' },
         itemStyle: { shadowBlur: 10, shadowColor: 'rgba(0,0,0,0.5)' }
       },
       data: data.categories.map((item, i) => ({
@@ -1189,12 +1159,17 @@ function initDebtStructureChart() {
       },
       label: {
         show: true,
-        color: chartText,
+        color: '#0f172a',
         fontSize: 11,
+        backgroundColor: 'rgba(241,245,249,0.92)',
+        borderColor: 'rgba(148,163,184,0.4)',
+        borderWidth: 1,
+        borderRadius: 4,
+        padding: [3, 6],
         formatter: function(p) { return p.name + '\\n' + p.percent + '%'; }
       },
       emphasis: {
-        label: { show: true, fontSize: 13, fontWeight: 'bold' }
+        label: { show: true, fontSize: 13, fontWeight: 'bold', color: '#0f172a', backgroundColor: 'rgba(241,245,249,0.95)' }
       },
       data: data.categories.map((item, i) => ({
         name: item.name,
@@ -1521,6 +1496,22 @@ def yoy_change(snapshot: dict[str, Any], key: str) -> float | None:
     return None
 
 
+def is_positive_int_token(value: Any) -> bool:
+    text = str(value).strip()
+    return bool(re.fullmatch(r"\d+", text)) and int(text) > 0
+
+
+def is_nonnegative_int_token(value: Any) -> bool:
+    text = str(value).strip()
+    return bool(re.fullmatch(r"\d+", text))
+
+
+def source_anchor(url: str, label: str) -> str:
+    safe_url = html_module.escape(url, quote=True)
+    safe_label = html_module.escape(label)
+    return f'<a href="{safe_url}" target="_blank" rel="noopener noreferrer">{safe_label}</a>'
+
+
 def evidence_links_from_id(evidence_id: Any, preflight: dict[str, Any]) -> str:
     text = str(evidence_id)
     if text.endswith(":missing"):
@@ -1531,11 +1522,11 @@ def evidence_links_from_id(evidence_id: Any, preflight: dict[str, Any]) -> str:
     page = page_match.group(1) if page_match else ""
     table = table_match.group(1) if table_match else ""
     links = []
-    if task_id and page and page != "unknown" and page != "未返回":
-        links.append(f'<a href="{html_module.escape(public_api_url(f"/api/pdf_page/{task_id}/{page}"))}">PDF</a>')
-        links.append(f'<a href="{html_module.escape(public_api_url(f"/api/source/{task_id}/page/{page}"))}">页来源</a>')
-    if task_id and table and table != "unknown" and table != "未返回":
-        links.append(f'<a href="{html_module.escape(public_api_url(f"/api/source/{task_id}/table/{table}"))}">表格</a>')
+    if task_id and is_positive_int_token(page):
+        links.append(source_anchor(public_api_url(f"/api/pdf_page/{task_id}/{page}"), "PDF"))
+        links.append(source_anchor(public_api_url(f"/api/source/{task_id}/page/{page}"), "页来源"))
+    if task_id and is_nonnegative_int_token(table):
+        links.append(source_anchor(public_api_url(f"/api/source/{task_id}/table/{table}"), "表格"))
     return "".join(links)
 
 
@@ -2048,20 +2039,14 @@ def render_html_report(
     for i, section in enumerate(sections):
         sid = section.get("section_id", "")
         title = section.get("title", "")
-        is_default_open = i == 0  # First section open by default
         
         section_html = f"""
         <section class="section" id="section-{sid}">
           <div class="section-header">
             <div class="section-number">{i + 1}</div>
             <h2><span class="section-title">{html_module.escape(title)}</span></h2>
-            <div class="section-toggle">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="{'M18 15l-6-6-6 6' if is_default_open else 'M6 9l6 6 6-6'}"/>
-              </svg>
-            </div>
           </div>
-          <div class="section-content {'default-open' if is_default_open else ''}">
+          <div class="section-content">
             {render_section_content(section, preflight)}
           </div>
         </section>

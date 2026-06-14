@@ -18,6 +18,16 @@ FINANCIAL_DATA_SCHEMA_VERSION = 13
 FINANCIAL_CHECKS_SCHEMA_VERSION = 12
 LLM_TABLE_JUDGE_PROMPT_VERSION = "financial_table_judge_v2"
 FINANCIAL_RULE_VERSION = "financial_rules_v14"
+FINANCIAL_LLM_PRESETS = {
+    "gemma4": {
+        "api_base": "http://127.0.0.1:8006/v1",
+        "model": "Gemma-4-26B-A4B-it-NVFP4",
+    },
+    "qwen3.6": {
+        "api_base": "http://127.0.0.1:8004/v1",
+        "model": "Qwen3.6-35B-A3B-FP8",
+    },
+}
 
 _CORE_STATEMENT_TYPES = {"balance_sheet", "income_statement", "cash_flow_statement"}
 
@@ -2258,8 +2268,9 @@ def _extract_key_metrics(data, table, grid, report_year):
 
 class QwenTableJudge:
     def __init__(self, api_base=None, model=None, cache_dir=None, timeout=None, prompt_version=None):
-        self.api_base = (api_base or os.environ.get("FINANCIAL_LLM_API_BASE") or "").rstrip("/")
-        self.model = model or os.environ.get("FINANCIAL_LLM_MODEL", "qwen3.6")
+        preset = FINANCIAL_LLM_PRESETS.get(os.environ.get("FINANCIAL_LLM_PRESET", "").strip().lower(), {})
+        self.api_base = (api_base or os.environ.get("FINANCIAL_LLM_API_BASE") or preset.get("api_base") or "").rstrip("/")
+        self.model = model or os.environ.get("FINANCIAL_LLM_MODEL") or preset.get("model") or "qwen3.6"
         self.cache_dir = cache_dir or os.environ.get("FINANCIAL_LLM_CACHE_DIR")
         self.timeout = float(timeout or os.environ.get("FINANCIAL_LLM_TIMEOUT", "45"))
         self.prompt_version = prompt_version or LLM_TABLE_JUDGE_PROMPT_VERSION
@@ -2267,7 +2278,8 @@ class QwenTableJudge:
     @classmethod
     def from_env(cls, cache_dir=None):
         enabled = os.environ.get("FINANCIAL_LLM_JUDGE_ENABLED", "0") == "1"
-        api_base = os.environ.get("FINANCIAL_LLM_API_BASE")
+        preset = FINANCIAL_LLM_PRESETS.get(os.environ.get("FINANCIAL_LLM_PRESET", "").strip().lower(), {})
+        api_base = os.environ.get("FINANCIAL_LLM_API_BASE") or preset.get("api_base")
         if not enabled or not api_base:
             return None
         return cls(cache_dir=cache_dir)

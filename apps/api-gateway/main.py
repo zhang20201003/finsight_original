@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from database import create_db_and_tables
-from routers import pet, chat, achievements, analysis, factchecker, legal, tracking_agent, wiki, settings, system, downloads, workflow, source, eval_e2e
+from routers import pet, chat, achievements, analysis, factchecker, legal, tracking_agent, wiki, settings, system, downloads, workflow, source, eval_e2e, auth
 from seed import seed_data
 
 FRONT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "front"))
@@ -27,6 +27,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# 认证路由（无需认证）
+app.include_router(auth.router, prefix="/api")
+
+# 业务路由
 app.include_router(pet.router, prefix="/api")
 app.include_router(chat.router, prefix="/api")
 app.include_router(achievements.router, prefix="/api")

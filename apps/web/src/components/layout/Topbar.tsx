@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { Search, Bell, Sun, Moon, Menu, Loader2, FileText, CheckCheck, Download, Sparkles } from 'lucide-react'
-import { useTheme } from '../../lib/hooks'
+import { Search, Bell, Menu, Loader2, FileText, CheckCheck, Download, Sparkles, LogOut } from 'lucide-react'
+import { useAuth } from '../../pages/Login'
 
-interface TopbarProps { sidebarCollapsed: boolean; onMenuClick: () => void }
+interface TopbarProps { sidebarCollapsed: boolean; onMenuClick: () => void; onSidebarToggle: () => void }
 interface SearchResult { id: string; type: string; typeLabel: string; code: string; name: string; filename: string; pageUrl: string; mtime: string }
 interface PdfTask { task_id: string; filename: string; status: string; stage?: string; created_at: string; markdown_ready?: boolean }
 interface DownloadedReport { id: string; company: string; category: string; filename: string; relativePath: string; mtime: string }
@@ -35,9 +35,9 @@ function cleanFilename(value = '') {
   return value.replace(/\.pdf$/i, '').replace(/\.html$/i, '')
 }
 
-export default function Topbar({ sidebarCollapsed, onMenuClick }: TopbarProps) {
-  const { theme, toggle } = useTheme()
+export default function Topbar({ sidebarCollapsed, onMenuClick, onSidebarToggle }: TopbarProps) {
   const navigate = useNavigate()
+  const { user, logout } = useAuth()
   const searchBoxRef = useRef<HTMLDivElement>(null)
   const noticeBoxRef = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState('')
@@ -178,13 +178,30 @@ export default function Topbar({ sidebarCollapsed, onMenuClick }: TopbarProps) {
     else if (query.trim()) navigate(`/analysis?search=${encodeURIComponent(query.trim())}`)
     setOpenSearch(false)
   }
+  const handleLogout = () => {
+    logout()
+    navigate('/login', { replace: true })
+  }
+  const handleMenuClick = () => {
+    if (window.matchMedia('(min-width: 1024px)').matches) {
+      onSidebarToggle()
+      return
+    }
+    onMenuClick()
+  }
 
   return (
     <header
-      className={`fixed left-0 right-0 top-0 z-30 flex items-center gap-3 border-b border-white/70 bg-white/72 px-4 shadow-[0_1px_0_rgba(255,255,255,0.78)_inset] backdrop-blur-2xl transition-all duration-300 sm:px-6 lg:gap-4 ${sidebarCollapsed ? 'lg:left-20' : 'lg:left-64 xl:left-72'}`}
+      className={`fixed left-0 right-0 top-0 z-30 flex items-center gap-3 border-b border-white/70 bg-white/72 px-4 shadow-[0_1px_0_rgba(255,255,255,0.78)_inset] backdrop-blur-2xl transition-all duration-300 sm:px-6 lg:gap-4 xl:pr-14 2xl:pr-16 ${sidebarCollapsed ? 'lg:left-20' : 'lg:left-64 xl:left-72'}`}
       style={{ height: 'var(--app-topbar-height)' }}
     >
-      <button onClick={onMenuClick} className="icon-button lg:hidden" aria-label="打开侧边栏"><Menu className="h-5 w-5" /></button>
+      <button
+        onClick={handleMenuClick}
+        className="icon-button shrink-0"
+        aria-label="切换侧边栏"
+      >
+        <Menu className="h-5 w-5" />
+      </button>
       <div ref={searchBoxRef} className="relative min-w-0 flex-1 max-w-3xl">
         <Search className="absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-text-muted" />
         <input
@@ -212,14 +229,18 @@ export default function Topbar({ sidebarCollapsed, onMenuClick }: TopbarProps) {
           </div>
         )}
       </div>
-      <div className="flex items-center gap-2">
-        <button onClick={toggle} className="icon-button" title={theme === 'dark' ? '切换亮色' : '切换暗色'} aria-label={theme === 'dark' ? '切换亮色' : '切换暗色'}>
-          {theme === 'dark' ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
-        </button>
+      <div className="ml-auto flex shrink-0 items-center gap-2">
         <div ref={noticeBoxRef} className="relative">
-          <button onClick={() => setOpenNotices((v) => !v)} className="icon-button relative" aria-label="查看任务通知">
-            <Bell className="h-5 w-5" />
-            {unread > 0 && <span className="absolute right-2 top-2 flex min-h-5 min-w-5 items-center justify-center rounded-full bg-error px-1.5 text-xs font-bold text-white">{unread}</span>}
+          <button
+            onClick={() => setOpenNotices((v) => !v)}
+            className="inline-flex h-10 items-center gap-2 rounded-lg px-2 text-sm font-semibold text-text-muted transition hover:text-text focus:outline-none focus:ring-4 focus:ring-primary/10"
+            aria-label="查看任务通知"
+          >
+            <span className="relative inline-flex h-5 w-5 items-center justify-center">
+              <Bell className="h-[18px] w-[18px]" />
+              {unread > 0 && <span className="absolute -right-2.5 -top-2.5 flex min-h-5 min-w-5 items-center justify-center rounded-full bg-error px-1.5 text-xs font-bold text-white">{unread}</span>}
+            </span>
+            <span className="hidden whitespace-nowrap md:inline">任务通知</span>
           </button>
           {openNotices && (
             <div className="absolute right-0 top-[calc(100%+10px)] w-[min(380px,calc(100vw-1.5rem))] overflow-hidden rounded-[22px] border border-border bg-white/96 shadow-[0_22px_70px_rgba(15,23,42,0.12)] backdrop-blur-xl">
@@ -269,6 +290,17 @@ export default function Topbar({ sidebarCollapsed, onMenuClick }: TopbarProps) {
             </div>
           )}
         </div>
+        {user && (
+          <button
+            onClick={handleLogout}
+            className="inline-flex h-10 items-center gap-2 rounded-lg px-2 text-sm font-semibold text-text-muted transition hover:text-text focus:outline-none focus:ring-4 focus:ring-primary/10"
+            title="退出登录"
+            aria-label="退出登录"
+          >
+            <LogOut className="h-4 w-4" />
+            <span className="hidden whitespace-nowrap md:inline">退出登录</span>
+          </button>
+        )}
       </div>
     </header>
   )

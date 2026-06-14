@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 import httpx
 
 from services.hermes_client import HERMES_PROFILES
+from services.hermes_model_control import describe_all_profile_models
 from services.llm_settings import load_llm_settings
 
 
@@ -99,13 +100,18 @@ def _model_status() -> dict[str, Any]:
     active = settings.get("activeProvider", "local")
     providers = settings.get("providers", {})
     active_provider = providers.get(active, {})
+    try:
+        hermes_profiles = describe_all_profile_models()
+    except Exception:
+        hermes_profiles = {}
     return {
         "activeProvider": active,
         "activeProviderName": active_provider.get("providerName") or "",
         "activeModel": active_provider.get("model") or "",
         "activeBaseUrl": active_provider.get("baseUrl") or "",
         "providers": providers,
-        "note": "当前模型设置用于 OpenAI-compatible 连接测试；业务 Agent 仍通过 Hermes profiles 调用。",
+        "hermesProfiles": hermes_profiles,
+        "note": "当前模型设置会同步到 FinSight Hermes profiles；本地模型走 vLLM，云端模型复用 Hermes credential pool。",
     }
 
 

@@ -49,6 +49,7 @@ from pdf_source_viewer import (
     coerce_json_artifact as pdf_coerce_json_artifact,
     page_bbox_extent_from_content_list,
     page_content_payload_from_content_list,
+    printed_page_numbers_by_pdf_page,
 )
 from quality_engine import (
     candidate_confidence as quality_candidate_confidence,
@@ -63,9 +64,11 @@ from quality_report import (
     QUALITY_SCHEMA_VERSION,
 )
 from task_store import (
+    CANCELLED,
     COMPLETED,
     COMPLETED_MISSING_ARTIFACT,
     FAILED,
+    is_failed_status,
     is_success_status,
     is_terminal_status,
     missing_artifact_message,
@@ -107,8 +110,8 @@ APP_JS_VERSION = str(int(os.path.getmtime(os.path.join(BASE_DIR, "static", "app.
 PDF_PAGE_MARKER_RE = re.compile(
     r"(?m)^[ \t]*(?:<!--\s*PDF_PAGE:\s*(\d+)\s*-->|\[PDF_PAGE:\s*(\d+)\])\s*\n?"
 )
-DOCUMENT_FULL_SCHEMA_VERSION = 1
-CONTENT_LIST_ENHANCED_SCHEMA_VERSION = 8
+DOCUMENT_FULL_SCHEMA_VERSION = 3
+CONTENT_LIST_ENHANCED_SCHEMA_VERSION = 10
 
 os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
@@ -842,6 +845,64 @@ def _get_task(task_id):
         conn.close()
 
 
+def _task_blocks_duplicate_upload(task):
+    if not task:
+        return False
+    status = str(task.get("status") or "").lower()
+    if task.get("cancelled") or status == CANCELLED:
+        return False
+    if is_failed_status(status):
+        return False
+    return True
+
+
+def _find_duplicate_filename_task(filename):
+    display_filename = _safe_client_filename(filename)
+    conn = _db_conn()
+    try:
+        rows = conn.execute(
+            """
+            SELECT * FROM tasks
+            WHERE filename = ?
+            ORDER BY created_at DESC
+            """,
+            (display_filename,),
+        ).fetchall()
+    finally:
+        conn.close()
+    for row in rows:
+        task = _row_to_task(row)
+        if _task_blocks_duplicate_upload(task):
+            return task
+    return None
+
+
+def _task_duplicate_payload(task):
+    if not task:
+        return None
+    return {
+        "task_id": task.get("task_id"),
+        "filename": task.get("filename"),
+        "status": task.get("status"),
+        "stage": task.get("stage"),
+        "created_at": task.get("created_at"),
+        "uploaded_at": task.get("uploaded_at"),
+        "completed_at": task.get("completed_at"),
+        "pdf_page_count": task.get("pdf_page_count"),
+        "markdown_ready": _has_markdown_artifact(task),
+    }
+
+
+def _duplicate_filename_response(filename, existing_task=None, message=None):
+    payload = {
+        "error": "duplicate_filename",
+        "message": message or "该文件已存在解析任务，请勿重复解析",
+        "filename": filename,
+        "existingTask": _task_duplicate_payload(existing_task),
+    }
+    return jsonify(payload), 409
+
+
 def _list_recent_tasks(limit=100):
     conn = _db_conn()
     try:
@@ -1411,8 +1472,20 @@ def _result_dir(task):
 
 
 def _write_json(path, payload):
-    with open(path, "w", encoding="utf-8") as outfile:
-        json.dump(payload, outfile, ensure_ascii=False, indent=2)
+    directory = os.path.dirname(path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    tmp_path = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as outfile:
+            json.dump(payload, outfile, ensure_ascii=False, indent=2)
+            outfile.write("\n")
+            outfile.flush()
+            os.fsync(outfile.fileno())
+        os.replace(tmp_path, path)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
 
 
 def _corrections_path(task):
@@ -2466,6 +2539,7 @@ def _content_table_sources(content_list):
     content_list = _coerce_json_artifact(content_list)
     if not isinstance(content_list, list):
         return []
+    printed_pages = _printed_page_numbers_by_pdf_page(content_list)
     sources = []
     table_ordinal = 0
     for item in content_list:
@@ -2481,6 +2555,7 @@ def _content_table_sources(content_list):
                 "table_body": str(table_body).strip(),
                 "pdf_page_index": item.get("page_idx"),
                 "pdf_page_number": int(item["page_idx"]) + 1 if isinstance(item.get("page_idx"), int) else None,
+                "printed_page_number": printed_pages.get(int(item["page_idx"]) + 1) if isinstance(item.get("page_idx"), int) else None,
                 "bbox": item.get("bbox") or [],
                 "image_path": item.get("img_path") or "",
                 "caption": item.get("table_caption") or [],
@@ -2589,6 +2664,23 @@ def _table_source_confidence(source_name):
     return "low"
 
 
+def _printed_page_numbers_by_pdf_page(content_list):
+    content_list = _coerce_json_artifact(content_list)
+    if not isinstance(content_list, list):
+        return {}
+    pages = {}
+    for item in content_list:
+        if not isinstance(item, dict) or item.get("type") != "page_number":
+            continue
+        page_idx = item.get("page_idx")
+        if not isinstance(page_idx, int):
+            continue
+        text = str(item.get("text") or "").strip()
+        if text:
+            pages[page_idx + 1] = text
+    return pages
+
+
 SUPERSCRIPT_FOOTNOTE_REF_RE = re.compile(r"[\u00b9\u00b2\u00b3\u2070-\u2079]")
 INLINE_FOOTNOTE_REF_RE = re.compile(r"(?<=[\u4e00-\u9fffA-Za-z])[1-9](?=[\u4e00-\u9fff])")
 FOOTNOTE_DEF_RE = re.compile(r"^\s*(?:注|注释|说明)?\s*(?:[\u00b9\u00b2\u00b3\u2070-\u2079]|[1-9][\.、）)])\s*")
@@ -2662,6 +2754,7 @@ def _build_enhanced_page_blocks(content_list):
     content_list = _coerce_json_artifact(content_list)
     if not isinstance(content_list, list):
         return []
+    printed_pages = _printed_page_numbers_by_pdf_page(content_list)
     pages = {}
     for block in content_list:
         if not isinstance(block, dict):
@@ -2673,6 +2766,8 @@ def _build_enhanced_page_blocks(content_list):
             page_number,
             {
                 "page_number": page_number,
+                "pdf_page_number": page_number,
+                "printed_page_number": printed_pages.get(page_number),
                 "block_count": 0,
                 "block_types": Counter(),
                 "table_count": 0,
@@ -4474,11 +4569,12 @@ def _pdf_page_resource_index(task):
     }
 
 
-def _markdown_page_index(markdown):
+def _markdown_page_index(markdown, content_list=None):
     text = str(markdown or "")
     markers = _pdf_page_markers_by_line(text)
     if not markers:
         return []
+    printed_pages = _printed_page_numbers_by_pdf_page(content_list)
     lines = text.splitlines()
     pages = []
     for idx, marker in enumerate(markers):
@@ -4488,6 +4584,8 @@ def _markdown_page_index(markdown):
         pages.append(
             {
                 "page_number": marker.get("page_number"),
+                "pdf_page_number": marker.get("page_number"),
+                "printed_page_number": printed_pages.get(marker.get("page_number")),
                 "start_line": start_line,
                 "end_line": max(start_line, end_line),
                 "text_chars": len(page_text),
@@ -4528,7 +4626,7 @@ def _build_document_full_json(task, markdown, enhanced, quality_report, financia
             "content": markdown or "",
             "chars": len(markdown or ""),
             "line_count": len(str(markdown or "").splitlines()),
-            "pages": _markdown_page_index(markdown),
+            "pages": _markdown_page_index(markdown, content_list=content_list),
         },
         "content_list": content_list,
         "content_list_enhanced": enhanced,
@@ -4663,6 +4761,7 @@ def _build_content_list_enhanced(markdown, content_list=None, report_year=None):
     exact_table_sources, normalized_table_sources = _content_table_source_maps(table_sources)
     used_source_ids = set()
     page_markers = _pdf_page_markers_by_line(markdown)
+    printed_pages = _printed_page_numbers_by_pdf_page(content_list)
     tables = []
 
     for idx, match in enumerate(re.finditer(r"<table\b.*?</table>", markdown, flags=re.IGNORECASE | re.DOTALL), start=1):
@@ -4676,6 +4775,7 @@ def _build_content_list_enhanced(markdown, content_list=None, report_year=None):
         )
         pdf_page_number = source.get("pdf_page_number")
         pdf_page_index = source.get("pdf_page_index")
+        printed_page_number = source.get("printed_page_number")
         source_name = source.get("source_match") if pdf_page_number else ""
         inferred_reason = ""
         if not pdf_page_number:
@@ -4683,6 +4783,7 @@ def _build_content_list_enhanced(markdown, content_list=None, report_year=None):
             if inferred_page:
                 pdf_page_number = inferred_page
                 pdf_page_index = inferred_page - 1
+                printed_page_number = printed_pages.get(inferred_page)
                 source_name = "markdown_marker_inferred"
 
         table_html_text = _strip_html(table_html)
@@ -4695,6 +4796,7 @@ def _build_content_list_enhanced(markdown, content_list=None, report_year=None):
                 "confidence": _table_source_confidence(source_name),
                 "pdf_page_index": pdf_page_index,
                 "pdf_page_number": pdf_page_number,
+                "printed_page_number": printed_page_number,
                 "pdf_page_inference_reason": inferred_reason if source_name == "markdown_marker_inferred" else "",
                 "bbox": source.get("bbox") or [],
                 "source_image_path": source.get("image_path") or "",
@@ -4757,6 +4859,7 @@ def _build_table_index(markdown, tables, content_list=None, report_year=None):
         source = {
             "pdf_page_number": enhanced_source.get("pdf_page_number"),
             "pdf_page_index": enhanced_source.get("pdf_page_index"),
+            "printed_page_number": enhanced_source.get("printed_page_number"),
             "bbox": enhanced_source.get("bbox") or [],
             "image_path": enhanced_source.get("source_image_path") or "",
             "caption": enhanced_source.get("source_caption") or [],
@@ -4799,6 +4902,7 @@ def _build_table_index(markdown, tables, content_list=None, report_year=None):
                 "unit": context["unit"],
                 "pdf_page_index": enhanced_source.get("pdf_page_index"),
                 "pdf_page_number": enhanced_source.get("pdf_page_number"),
+                "printed_page_number": enhanced_source.get("printed_page_number"),
                 "pdf_page_source": pdf_page_source,
                 "pdf_page_inference_reason": enhanced_source.get("pdf_page_inference_reason") or "",
                 "source_confidence": enhanced_source.get("confidence"),
@@ -5598,12 +5702,30 @@ def upload():
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
 
-    created_tasks = []
+    display_filenames = []
+    seen_filenames = set()
     for file in files:
         display_filename = _safe_client_filename(file.filename)
         if not display_filename.lower().endswith(".pdf"):
             return jsonify({"error": f"仅支持 PDF 文件: {display_filename}"}), 400
+        if display_filename in seen_filenames:
+            return _duplicate_filename_response(
+                display_filename,
+                message=f"本次上传中包含重复文件名，请勿重复解析: {display_filename}",
+            )
+        seen_filenames.add(display_filename)
+        duplicate_task = _find_duplicate_filename_task(display_filename)
+        if duplicate_task:
+            duplicate_status = str(duplicate_task.get("status") or "").lower()
+            if duplicate_status in {"queued", "uploaded", "submitting", "submitted", "pending", "processing"}:
+                message = f"该文件正在解析或排队中，请勿重复提交: {display_filename}"
+            else:
+                message = f"该文件已存在解析任务，请查看已有结果: {display_filename}"
+            return _duplicate_filename_response(display_filename, duplicate_task, message=message)
+        display_filenames.append(display_filename)
 
+    created_tasks = []
+    for file, display_filename in zip(files, display_filenames):
         local_task_id = str(uuid.uuid4())
         upload_path = os.path.join(UPLOAD_FOLDER, f"{local_task_id}.pdf")
         total_size = 0
@@ -5995,6 +6117,8 @@ def table_source(task_id, table_index):
                     if table_item.get("pdf_page_number") else ""
                 ),
                 "page_number": table_item.get("pdf_page_number"),
+                "pdf_page_number": table_item.get("pdf_page_number"),
+                "printed_page_number": table_item.get("printed_page_number"),
                 "page_count": task.get("pdf_page_count"),
                 "bbox": table_item.get("bbox") or [],
                 "bbox_extent": _page_bbox_extent(task, table_item.get("pdf_page_index")),

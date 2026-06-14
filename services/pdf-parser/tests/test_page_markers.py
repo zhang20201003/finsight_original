@@ -149,7 +149,17 @@ class PageMarkerInjectionTests(unittest.TestCase):
                 "table_body": exact_table,
                 "page_idx": 6,
                 "bbox": [10, 20, 30, 40],
-            }
+            },
+            {
+                "type": "page_number",
+                "text": "5 ",
+                "page_idx": 6,
+            },
+            {
+                "type": "page_number",
+                "text": "18 ",
+                "page_idx": 19,
+            },
         ]
 
         enhanced = app._build_content_list_enhanced(markdown, content_list=content_list, report_year=2025)
@@ -161,15 +171,44 @@ class PageMarkerInjectionTests(unittest.TestCase):
         self.assertEqual(exact["source"], "content_list_body_exact")
         self.assertEqual(exact["confidence"], "high")
         self.assertEqual(exact["pdf_page_number"], 7)
+        self.assertEqual(exact["printed_page_number"], "5")
         self.assertEqual(exact["bbox"], [10, 20, 30, 40])
         self.assertEqual(inferred["source"], "markdown_marker_inferred")
         self.assertEqual(inferred["confidence"], "medium")
         self.assertEqual(inferred["pdf_page_number"], 20)
+        self.assertEqual(inferred["printed_page_number"], "18")
         self.assertEqual(inferred["bbox"], [])
+        pages = {item["page_number"]: item for item in enhanced["pages"]}
+        self.assertEqual(pages[7]["pdf_page_number"], 7)
+        self.assertEqual(pages[7]["printed_page_number"], "5")
+        self.assertEqual(pages[20]["printed_page_number"], "18")
         self.assertIn("structure", exact)
         self.assertIn("footnotes", enhanced)
         self.assertIn("toc", enhanced)
         self.assertIn("quality_signals", enhanced)
+
+    def test_source_page_payload_uses_endpoint_table_index_and_printed_page(self):
+        first_table = "<table><tr><td>股东总数</td><td>100</td></tr></table>"
+        second_table = "<table><tr><td>前十名普通股股东</td><td>上海联和</td></tr></table>"
+        content_list = [
+            {"type": "table", "table_body": first_table, "page_idx": 133, "bbox": [1, 2, 3, 4]},
+            {"type": "table", "table_body": second_table, "page_idx": 133, "bbox": [5, 6, 7, 8]},
+            {"type": "page_number", "text": "133 ", "page_idx": 133},
+        ]
+        report = {
+            "table_index": [
+                {"table_index": 89, "content_table_source_id": 1, "line": 2421, "pdf_page_number": 134},
+                {"table_index": 90, "content_table_source_id": 2, "line": 2428, "pdf_page_number": 134},
+            ]
+        }
+
+        payload = app.page_content_payload_from_content_list(content_list, 134, report=report, focus_table=90)
+        tables = [item for item in payload["blocks"] if item.get("type") == "table"]
+
+        self.assertEqual(payload["printed_page_number"], "133")
+        self.assertEqual([item["table_index"] for item in tables], [89, 90])
+        self.assertEqual(tables[1]["line"], 2428)
+        self.assertTrue(tables[1]["is_focus_table"])
 
     def test_build_content_list_enhanced_extracts_recoverable_footnotes_and_toc(self):
         markdown = (

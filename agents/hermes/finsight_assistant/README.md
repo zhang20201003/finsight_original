@@ -46,7 +46,12 @@
 2. `/home/maoyd/wiki/companies/<company_id>/evidence/evidence_index.json`
 3. `/home/maoyd/wiki/companies/<company_id>/semantic/retrieval_index.json`
 4. `/home/maoyd/wiki/companies/<company_id>/reports/<report_id>/report.md`
-5. PostgreSQL `pdf2md` schema，只读补缺和交叉校验
+5. `/home/maoyd/wiki/companies/<company_id>/reports/<report_id>/document_full.json`
+6. PostgreSQL `pdf2md` schema，只读补缺和交叉校验
+
+结构化 metrics/evidence/semantic 没命中时，必须先搜索完整 `reports/<report_id>/report.md`，再查完整 `reports/<report_id>/document_full.json` 里的 `markdown.content`、`content_list`、`content_list_enhanced`、`middle_json`、`model_output`、`financial_data`、`financial_checks`。不要把 `companies/<company_id>/graph/report.md` 当完整报告；那只是 Obsidian 图谱节点。不要把 `reports/<report_id>/report.json` 当 full json；它只是摘要/轻量结构化索引。
+
+上海银行有 `2025-quarterly-report` 和 `2025-annual` 两份报告。用户默认问“年报/年度报告/2025 年报”时，使用 `reports/2025-annual/report.md` 与 `reports/2025-annual/document_full.json`；只有明确问季报/季度报告时才使用 `2025-quarterly-report`。
 
 任何财报数字、经营判断或风险判断都必须能回到 Wiki 文件、`task_id`、PDF 页码、`table_index`、Markdown 行或数据库表。证据不足时应明确说明，不得猜测。
 

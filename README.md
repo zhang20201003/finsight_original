@@ -17,7 +17,7 @@
 | Wiki 知识库 | `/home/maoyd/wiki` | 10 家公司、50 个生成结果 | 当前前端和 Agent 的主知识库，不是 `finsight/wiki` 归档目录 |
 | PostgreSQL 入库层 | `/home/maoyd/DB` | 本机 PostgreSQL 进程存在 | `document_full.json -> pdf2md schema`，作为证据增强和三表查询层 |
 | 法律检索库 | Milvus `ic_legal_scanner` | Milvus 进程存在 | 法务助手默认使用 hybrid_search 检索法规依据 |
-| 本地大模型 | Qwen3.6 vLLM `:8004` | 进程存在 | 设置页和部分语义增强使用；Hermes profile 仍以各自配置为准 |
+| 本地大模型 | Gemma4 vLLM `:8006` / Qwen3.6 vLLM `:8004` | 按需启动 | Gemma4 是本地主模型，设置页、语义增强和本地 Hermes 切换默认指向 `:8006`；Qwen3.6 保留为备用/手动切换模型 |
 
 ### 0.2 Hermes 智能体状态
 
@@ -64,7 +64,7 @@ FinSight 的技术实现路径可以概括为“官方披露文件 -> 可审计�
 | 文档处理层 | `report-finder-service` + `pdf2md_web` | 从巨潮下载官方 PDF，调用 MinerU/VLM 解析，并生成 Markdown、JSON、页码、bbox、质量报告和财务抽取结果 |
 | 知识层 | `/home/maoyd/wiki` + PostgreSQL `pdf2md` schema | 保存公司目录、报告入口、metrics、evidence、semantic、document_full、三大表明细和证据引用 |
 | 智能体层 | Hermes profiles | `assistant`、`analysis`、`factchecker`、`tracking`、`legal` 分工处理问答、分析、审校、跟踪和合规意见 |
-| 检索与模型层 | Qwen3.6 vLLM、Milvus、reranker、Hermes provider | 支持 LLM 语义增强、法规 hybrid_search、事实核查与多轮问答生成 |
+| 检索与模型层 | Gemma4/Qwen3.6 vLLM、Milvus、reranker、Hermes provider | Gemma4 承担本地主模型调用，Qwen3.6 作为备用模型；支持 LLM 语义增强、法规 hybrid_search、事实核查与多轮问答生成 |
 | 评测层 | `/api/eval/e2e` + `eval_datasets` | 将端到端链路暴露给 KupasEval，覆盖指标抽取、证据忠实度、风险识别和跟踪事项 |
 
 #### 技术栈
@@ -75,7 +75,7 @@ FinSight 的技术实现路径可以概括为“官方披露文件 -> 可审计�
 | 聚合后端 | FastAPI、uvicorn、SQLModel、SQLite、httpx、sse-starlette | 适合多路由聚合、异步 HTTP 调用、SSE 流式通信和本地轻量状态保存 |
 | PDF 解析 | Flask、MinerU API、VLM 服务、pypdf、SQLite 队列 | 兼顾本地任务管理、上游模型解析、结果缓存、重试和人工复核 |
 | 数据存储 | Wiki 文件系统、PostgreSQL、Milvus、SQLite | 文件系统便于审计和演示，PostgreSQL 承载结构化证据，Milvus 支持法规语义召回，SQLite 保存本地状态 |
-| 智能体 | Hermes Runs API、Kimi provider、MiniMax fallback、本地 Qwen3.6 | 多智能体可独立维护规则、模型和上下文；本地模型支撑私有化与语义增强 |
+| 智能体 | Hermes Runs API、Kimi provider、MiniMax fallback、本地 Gemma4/Qwen3.6 | 多智能体可独立维护规则、模型和上下文；Gemma4 是本地主模型，Qwen3.6 保留 fallback |
 | 评测 | KupasEval 语料、JSONL/CSV、E2E API | 将业务链路转成可评测样本和可复现实验接口 |
 
 #### 数据处理流程
@@ -98,7 +98,7 @@ FinSight 的技术实现路径可以概括为“官方披露文件 -> 可审计�
 | PDF 结构恢复 | MinerU + VLM + 页码/bbox 对齐规则 | 将非结构化 PDF 转为可阅读 Markdown 与可机器处理 JSON |
 | 表格与财务抽取 | 规则特征、表名/上下文匹配、财务项目别名、单位归一、三表勾稽公式 | 识别资产负债表、利润表、现金流量表和关键指标，并验证公式一致性 |
 | 质量诊断 | schema 版本、候选表评分、缺页/空表/表头异常/指标缺失检测 | 提示需要人工复核的解析风险，避免错误数据进入分析 |
-| 语义层构建 | 规则分段、evidence/segment/claim 绑定、本地 Qwen3.6 语义增强 | 将年报内容转成业务画像、风险、事件、声明和复核队列 |
+| 语义层构建 | 规则分段、evidence/segment/claim 绑定、本地 Gemma4 语义增强，Qwen3.6 备用 | 将年报内容转成业务画像、风险、事件、声明和复核队列 |
 | 报告分析 | Hermes `finsight_analysis`、14 章模板、证据包、质量门禁 | 生成经营诊断型年度分析，不输出投资评级或目标价 |
 | 事实核查 | 六维审校、财务公式复核、证据链校验、verdict 规则 | 对分析报告进行独立复核，输出 `approve/request_changes/block` |
 | 持续跟踪 | 指标阈值、事项抽取、预警分级、更新记录合并 | 把一次性分析转成后续观察清单和预警系统 |
@@ -197,7 +197,7 @@ FastAPI :10081
 | Hermes legal | `8652` | 法务助手必需 | `curl -s http://localhost:8652/health` |
 | MinerU API | `8003` | PDF 解析上游 | 由 pdf2md `/api/health` 汇总 |
 | VLM API | `8002` | PDF 解析上游 | 由 pdf2md `/api/health` 汇总 |
-| 本地 Qwen/vLLM | `8004` | 模型设置测试/本地 Hermes 配置 | OpenAI-compatible `/v1/chat/completions` |
+| 本地 Gemma/Qwen vLLM | Gemma4 `8006` / Qwen3.6 `8004` | 模型设置测试、LLM 语义增强、本地 Hermes 配置 | OpenAI-compatible `/v1/chat/completions`；Gemma4 是默认本地主模型 |
 
 ## 4. 推荐启动方式
 
@@ -406,7 +406,7 @@ GET  /api/workflow/job/{job_id}
 
 用途：检查解析产物包、把报告入口和轻量 manifest 导入 Wiki，生成语义层，或将全量解析信息导入 PostgreSQL。Wiki 不作为全量解析产物仓库；全量信息保留在 `/home/maoyd/finsight/pdf2md_web/results/<task_id>` 和 PostgreSQL `pdf2md` schema 中。
 
-`POST /api/workflow/task/{task_id}/semantic` 会先运行规则层脚本，再默认调用本地 Qwen3.6 做 LLM 语义增强。规则层输出仍在 `semantic/*.json`；模型增强层单独写入：
+`POST /api/workflow/task/{task_id}/semantic` 会先运行规则层脚本，再按设置页本地模型配置调用 Gemma4 做 LLM 语义增强。当前默认本地主模型为 `Gemma-4-26B-A4B-it-NVFP4`，OpenAI-compatible 地址为 `http://127.0.0.1:8006/v1`；需要时可在设置页切到 Qwen3.6 `http://127.0.0.1:8004/v1`。规则层输出仍在 `semantic/*.json`；模型增强层单独写入：
 
 ```text
 /home/maoyd/wiki/companies/<company_id>/semantic/llm/<report_id>/
@@ -488,8 +488,10 @@ POST   /api/eval/e2e
 | `LLM_SEMANTIC_TIMEOUT` | `900` | 工作流 | LLM 增强脚本超时秒数 |
 | `DB_IMPORT_SCRIPT` | `/home/maoyd/DB/PROGRAM/import_document_full_to_postgres.py` | 工作流 | PostgreSQL 导入脚本 |
 | `FINSIGHT_CONFIG_DIR` | `backend/.finsight` | 设置页 | LLM 设置文件位置 |
-| `FINSIGHT_LOCAL_LLM_BASE_URL` | `http://127.0.0.1:8004/v1` | 设置页、LLM 语义增强 | 本地 OpenAI-compatible 模型地址 |
-| `FINSIGHT_LOCAL_LLM_MODEL` | `Qwen3.6-35B-A3B-FP8` | 设置页、LLM 语义增强 | 本地模型名 |
+| `FINSIGHT_LOCAL_LLM_BASE_URL` | `http://127.0.0.1:8006/v1` | 设置页、LLM 语义增强 | 本地主模型地址，默认 Gemma4 |
+| `FINSIGHT_LOCAL_LLM_MODEL` | `Gemma-4-26B-A4B-it-NVFP4` | 设置页、LLM 语义增强 | 本地主模型名 |
+| `FINSIGHT_QWEN36_LLM_BASE_URL` | `http://127.0.0.1:8004/v1` | 设置页备用预设 | Qwen3.6 备用模型地址 |
+| `FINSIGHT_QWEN36_LLM_MODEL` | `Qwen3.6-35B-A3B-FP8` | 设置页备用预设 | Qwen3.6 备用模型名 |
 
 ## 11. 常见问题
 

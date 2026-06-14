@@ -36,15 +36,45 @@ def page_bbox_extent_from_content_list(content_list, page_index):
     return {"width": max_x, "height": max_y}
 
 
+def printed_page_numbers_by_pdf_page(content_list):
+    content_list = coerce_json_artifact(content_list)
+    if not isinstance(content_list, list):
+        return {}
+    pages = {}
+    for item in content_list:
+        if not isinstance(item, dict) or item.get("type") != "page_number":
+            continue
+        page_idx = item.get("page_idx")
+        if not isinstance(page_idx, int):
+            continue
+        value = str(item.get("text") or "").strip()
+        if value:
+            pages[page_idx + 1] = value
+    return pages
+
+
+def _bbox_key(value):
+    bbox = value or []
+    if len(bbox) != 4:
+        return None
+    try:
+        return tuple(round(float(item), 2) for item in bbox)
+    except (TypeError, ValueError):
+        return None
+
+
 def page_content_payload_from_content_list(content_list, page_number, report=None, focus_table=None):
     page_number = int(page_number)
     if page_number <= 0:
         raise ValueError("Invalid page number")
     page_index = page_number - 1
     content_list = coerce_json_artifact(content_list)
+    printed_pages = printed_page_numbers_by_pdf_page(content_list)
     if not isinstance(content_list, list):
         return {
             "page_number": page_number,
+            "pdf_page_number": page_number,
+            "printed_page_number": printed_pages.get(page_number),
             "page_index": page_index,
             "block_count": 0,
             "table_count": 0,
@@ -53,6 +83,8 @@ def page_content_payload_from_content_list(content_list, page_number, report=Non
         }
 
     table_lookup = {}
+    table_lookup_by_source_id = {}
+    table_lookup_by_bbox = {}
     page_tables = []
     if isinstance(report, dict):
         for item in report.get("table_index", []):
@@ -65,12 +97,26 @@ def page_content_payload_from_content_list(content_list, page_number, report=Non
             if table_index <= 0:
                 continue
             table_lookup[table_index] = item
+            source_id = item.get("content_table_source_id")
+            if source_id is not None:
+                try:
+                    source_id_number = int(source_id)
+                    table_lookup_by_source_id[source_id_number] = item
+                    if source_id_number >= 0:
+                        table_lookup_by_source_id.setdefault(source_id_number + 1, item)
+                except (TypeError, ValueError):
+                    pass
+            bbox_key = _bbox_key(item.get("bbox"))
+            if bbox_key is not None:
+                table_lookup_by_bbox[(int(item.get("pdf_page_number") or 0), bbox_key)] = item
             if int(item.get("pdf_page_number") or 0) == page_number:
                 page_tables.append(
                     {
                         "table_index": table_index,
+                        "source_table_index": item.get("content_table_source_id"),
                         "line": item.get("line"),
                         "heading": item.get("heading") or "",
+                        "printed_page_number": item.get("printed_page_number") or printed_pages.get(page_number),
                         "matched_financial_names": item.get("matched_financial_names") or [],
                     }
                 )
@@ -101,14 +147,22 @@ def page_content_payload_from_content_list(content_list, page_number, report=Non
             block["list_items"] = item.get("list_items") or []
             block["sub_type"] = item.get("sub_type") or ""
         elif block_type == "table":
-            source = table_lookup.get(table_index or -1, {})
-            block["table_index"] = table_index
+            source_table_index = table_index
+            source = table_lookup_by_source_id.get(source_table_index or -1)
+            if not source:
+                source = table_lookup_by_bbox.get((page_number, _bbox_key(item.get("bbox"))))
+            source = source or table_lookup.get(source_table_index or -1, {})
+            endpoint_table_index = source.get("table_index") or source_table_index
+            block["table_index"] = endpoint_table_index
+            block["source_table_index"] = source_table_index
             block["table_html"] = table_html
             block["heading"] = source.get("heading") or ""
             block["caption"] = item.get("table_caption") or source.get("source_caption") or []
             block["footnote"] = item.get("table_footnote") or source.get("source_footnote") or []
+            block["line"] = source.get("line")
+            block["printed_page_number"] = source.get("printed_page_number") or printed_pages.get(page_number)
             block["matched_financial_names"] = source.get("matched_financial_names") or []
-            block["is_focus_table"] = bool(table_index and focus_table and int(focus_table) == table_index)
+            block["is_focus_table"] = bool(endpoint_table_index and focus_table and int(focus_table) == int(endpoint_table_index))
             block["missing_body"] = not bool(table_html)
         elif block_type == "image":
             block["image_path"] = item.get("img_path") or ""
@@ -122,6 +176,8 @@ def page_content_payload_from_content_list(content_list, page_number, report=Non
     page_tables.sort(key=lambda item: item.get("table_index") or 0)
     return {
         "page_number": page_number,
+        "pdf_page_number": page_number,
+        "printed_page_number": printed_pages.get(page_number),
         "page_index": page_index,
         "block_count": len(blocks),
         "table_count": sum(1 for item in blocks if item.get("type") == "table" and item.get("table_html")),

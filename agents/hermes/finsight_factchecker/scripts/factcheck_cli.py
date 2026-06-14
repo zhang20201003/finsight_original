@@ -141,7 +141,7 @@ class PostgresEvidenceAccessor:
         return self._psycopg.connect(
             host=os.environ.get("DB_HOST", "127.0.0.1"),
             port=int(os.environ.get("DB_PORT", "5432")),
-            dbname=os.environ.get("DB_NAME", "pdf2md_fix_20260521"),
+            dbname=os.environ.get("DB_NAME", "ai_platform"),
             user=os.environ.get("DB_USER", "dgx"),
             password=os.environ.get("DB_PASSWORD", ""),
             connect_timeout=3,

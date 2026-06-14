@@ -15,6 +15,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from provenance_utils import (
+    evidence_id_from_record,
+    load_provenance_lookup,
+    normalize_evidence_package,
+)
+
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 TEMPLATE_JSON = SCRIPT_DIR.parent / "templates" / "finsight_analysis_report_v1.1.json"
@@ -217,14 +223,7 @@ def first_evidence(evidence_package: dict[str, Any], metric_key: str) -> dict[st
 
 def evidence_id(evidence_package: dict[str, Any], metric_key: str) -> str:
     ev = first_evidence(evidence_package, metric_key)
-    if not ev:
-        return f"{metric_key}:missing"
-    period = ev.get("period", "unknown")
-    page_raw = ev.get("pdf_page_number", ev.get("pdf_page", "unknown"))
-    table_raw = ev.get("table_index", "unknown")
-    page = "unknown" if page_raw in {None, "", "None", "未返回"} else page_raw
-    table = "unknown" if table_raw in {None, "", "None", "未返回"} else table_raw
-    return f"{metric_key}:{period}:p{page}:t{table}"
+    return evidence_id_from_record(metric_key, ev)
 
 
 def evidence_ids(evidence_package: dict[str, Any], keys: list[str]) -> list[str]:
@@ -234,6 +233,14 @@ def evidence_ids(evidence_package: dict[str, Any], keys: list[str]) -> list[str]
         if item not in result:
             result.append(item)
     return result
+
+
+def company_dir_from_inventory(wiki_inventory: dict[str, Any]) -> Path | None:
+    raw = wiki_inventory.get("company_dir") if isinstance(wiki_inventory, dict) else None
+    if not raw:
+        return None
+    path = Path(str(raw))
+    return path if path.exists() else None
 
 
 def missing_fields(snapshot: dict[str, Any], keys: list[str], year: int) -> list[str]:
@@ -1130,12 +1137,22 @@ def main() -> int:
     industry_research = load_json_if_exists(work_dir / "industry_research.json")
     market = load_json_if_exists(work_dir / "market_snapshot.json")
     wiki_inventory = load_json_if_exists(work_dir / "wiki_inventory.json")
+    company_dir = company_dir_from_inventory(wiki_inventory)
     if not snapshot:
         print(json.dumps({"ok": False, "stage": "missing_metric_snapshot", "work_dir": str(work_dir)}, ensure_ascii=False, indent=2))
         return 2
     if not evidence_package:
         print(json.dumps({"ok": False, "stage": "missing_evidence_package", "work_dir": str(work_dir)}, ensure_ascii=False, indent=2))
         return 2
+    evidence_package = normalize_evidence_package(
+        evidence_package,
+        snapshot=snapshot,
+        lookup=load_provenance_lookup(company_dir, args.year),
+        default_task_id=preflight.get("task_id") or snapshot.get("task_id"),
+        year=args.year,
+        aliases=ALIASES,
+    )
+    dump_json(work_dir / "evidence_package.json", evidence_package)
 
     sections = build_sections(preflight, snapshot, evidence_package, outline, peer_metrics, qualitative, industry_research, market, args.year)
     data = {

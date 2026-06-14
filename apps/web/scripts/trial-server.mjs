@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createProxyRules } from './proxy-config.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const rootDir = path.resolve(__dirname, '..')
@@ -9,23 +10,7 @@ const distDir = path.join(rootDir, 'dist')
 const host = process.env.TRIAL_HOST || '0.0.0.0'
 const port = Number(process.env.TRIAL_PORT || 1349)
 
-const proxyRules = [
-  { prefix: '/api/eval', target: 'http://127.0.0.1:10081' },
-  { prefix: '/api/chat', target: 'http://127.0.0.1:10081' },
-  { prefix: '/api/wiki', target: 'http://127.0.0.1:10081' },
-  { prefix: '/api/analysis', target: 'http://127.0.0.1:10081' },
-  { prefix: '/api/factchecker', target: 'http://127.0.0.1:10081' },
-  { prefix: '/api/tracking', target: 'http://127.0.0.1:10081' },
-  { prefix: '/api/legal', target: 'http://127.0.0.1:10081' },
-  { prefix: '/api/settings', target: 'http://127.0.0.1:10081' },
-  { prefix: '/api/system', target: 'http://127.0.0.1:10081' },
-  { prefix: '/api/downloads', target: 'http://127.0.0.1:10081' },
-  { prefix: '/api/workflow', target: 'http://127.0.0.1:10081' },
-  { prefix: '/api/pdf_page', target: 'http://127.0.0.1:10081' },
-  { prefix: '/api/source', target: 'http://127.0.0.1:10081' },
-  { prefix: '/api', target: 'http://127.0.0.1:8000', rewrite: (url) => url.replace(/^\/api/, '') || '/' },
-  { prefix: '/pdfapi', target: 'http://127.0.0.1:5000', rewrite: (url) => url.replace(/^\/pdfapi/, '/api') },
-]
+const proxyRules = createProxyRules({ includeAuth: true, includeEval: true })
 
 const contentTypes = new Map([
   ['.html', 'text/html; charset=utf-8'],
@@ -39,12 +24,19 @@ const contentTypes = new Map([
   ['.jpeg', 'image/jpeg'],
   ['.gif', 'image/gif'],
   ['.webp', 'image/webp'],
+  ['.mp4', 'video/mp4'],
+  ['.webm', 'video/webm'],
   ['.ico', 'image/x-icon'],
   ['.woff', 'font/woff'],
   ['.woff2', 'font/woff2'],
   ['.ttf', 'font/ttf'],
   ['.map', 'application/json; charset=utf-8'],
 ])
+
+const securityHeaders = {
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'strict-origin-when-cross-origin',
+}
 
 const hopByHopHeaders = new Set([
   'connection',
@@ -60,6 +52,7 @@ const hopByHopHeaders = new Set([
 function json(res, statusCode, body) {
   const payload = JSON.stringify(body, null, 2)
   res.writeHead(statusCode, {
+    ...securityHeaders,
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(payload),
     'cache-control': 'no-store',
@@ -122,10 +115,16 @@ function proxyRequest(req, res, rule, parsedUrl) {
 }
 
 function safeFilePath(urlPath) {
-  const decoded = decodeURIComponent(urlPath)
+  let decoded = ''
+  try {
+    decoded = decodeURIComponent(urlPath)
+  } catch {
+    return null
+  }
   const normalized = path.normalize(decoded).replace(/^(\.\.[/\\])+/, '')
   const filePath = path.join(distDir, normalized)
-  if (!filePath.startsWith(distDir)) {
+  const relative = path.relative(distDir, filePath)
+  if (relative.startsWith('..') || path.isAbsolute(relative)) {
     return null
   }
   return filePath
@@ -139,10 +138,71 @@ function serveFile(req, res, filePath, cacheControl = 'public, max-age=3600') {
     }
 
     const ext = path.extname(filePath).toLowerCase()
-    res.writeHead(200, {
-      'content-type': contentTypes.get(ext) || 'application/octet-stream',
-      'content-length': stat.size,
+    const contentType = contentTypes.get(ext) || 'application/octet-stream'
+    const baseHeaders = {
+      ...securityHeaders,
+      'content-type': contentType,
       'cache-control': cacheControl,
+      'accept-ranges': 'bytes',
+    }
+    const rangeHeader = req.headers.range
+
+    if (typeof rangeHeader === 'string') {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim())
+      if (!match) {
+        res.writeHead(416, {
+          ...baseHeaders,
+          'content-range': `bytes */${stat.size}`,
+        })
+        res.end()
+        return
+      }
+
+      const [, rawStart, rawEnd] = match
+      let start = rawStart ? Number(rawStart) : 0
+      let end = rawEnd ? Number(rawEnd) : stat.size - 1
+
+      if (!rawStart && rawEnd) {
+        const suffixLength = Number(rawEnd)
+        start = Math.max(stat.size - suffixLength, 0)
+        end = stat.size - 1
+      }
+
+      if (
+        !Number.isInteger(start) ||
+        !Number.isInteger(end) ||
+        start < 0 ||
+        end < start ||
+        start >= stat.size
+      ) {
+        res.writeHead(416, {
+          ...baseHeaders,
+          'content-range': `bytes */${stat.size}`,
+        })
+        res.end()
+        return
+      }
+
+      end = Math.min(end, stat.size - 1)
+      const chunkSize = end - start + 1
+      res.writeHead(206, {
+        ...baseHeaders,
+        'content-length': chunkSize,
+        'content-range': `bytes ${start}-${end}/${stat.size}`,
+      })
+
+      if (req.method === 'HEAD') {
+        res.end()
+        return
+      }
+
+      fs.createReadStream(filePath, { start, end }).pipe(res)
+      return
+    }
+
+    res.writeHead(200, {
+      ...baseHeaders,
+      'content-length': stat.size,
     })
 
     if (req.method === 'HEAD') {
@@ -169,8 +229,14 @@ function serveStatic(req, res, parsedUrl) {
 
   fs.stat(filePath, (statError, stat) => {
     if (!statError && stat.isFile()) {
+      const isIndex = requestedPath === '/index.html'
       const isHashedAsset = parsedUrl.pathname.startsWith('/assets/')
-      serveFile(req, res, filePath, isHashedAsset ? 'public, max-age=31536000, immutable' : 'public, max-age=3600')
+      serveFile(
+        req,
+        res,
+        filePath,
+        isIndex ? 'no-cache' : isHashedAsset ? 'public, max-age=31536000, immutable' : 'public, max-age=3600',
+      )
       return
     }
 

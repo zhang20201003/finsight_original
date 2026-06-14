@@ -32,13 +32,13 @@ export default function Sidebar({ collapsed, mobileOpen = false, onToggle, onClo
       <NavLink key={item.to} to={item.to} onClick={onCloseMobile} className={({ isActive }) =>
         `group flex items-center gap-3 font-semibold transition-all duration-200 ${sizeClass} ${
           isActive ? 'bg-slate-950 text-white shadow-[0_10px_24px_rgba(15,23,42,0.12)]' : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-950'
-        } ${compact ? 'justify-center px-0' : ''}`
+        } ${compact ? 'w-full justify-center px-0' : ''}`
       }>
         <item.icon className="h-5 w-5 shrink-0" />
         {!compact && <span>{item.label}</span>}
       </NavLink>
     )
-    return compact ? <Tooltip key={item.to} content={item.label}>{link}</Tooltip> : link
+    return compact ? <Tooltip key={item.to} content={item.label} className="w-full">{link}</Tooltip> : link
   }
 
   return (

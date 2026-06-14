@@ -1,24 +1,13 @@
 import { X } from 'lucide-react'
 import type { ChatSessionSummary } from '../../lib/useAgentChat'
 import { displayLabelForPrompt } from '../../lib/quickQuestions'
+import { formatChatSessionTime } from '../../lib/chatTime'
 
 interface SessionHistoryListProps {
   sessions: ChatSessionSummary[]
   compact?: boolean
   onSelect: (sessionId: string) => void | Promise<void>
   onClose?: () => void
-}
-
-function formatTime(value: string | null) {
-  if (!value) return '空会话'
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return '时间未知'
-  return date.toLocaleString('zh-CN', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
 }
 
 export default function SessionHistoryList({
@@ -60,7 +49,7 @@ export default function SessionHistoryList({
               <div className="flex items-center justify-between gap-2">
                 <span className="min-w-0 truncate text-xs font-semibold">{displayLabelForPrompt(session.title)}</span>
                 <span className="shrink-0 text-[11px] font-medium text-text-muted">
-                  {formatTime(session.last_message_at)}
+                  {formatChatSessionTime(session.last_message_at)}
                 </span>
               </div>
               <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-text-muted">

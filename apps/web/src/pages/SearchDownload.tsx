@@ -657,21 +657,26 @@ export default function SearchDownload() {
             </h2>
             <p className="mt-1 text-sm leading-6 text-text-muted sm:text-base">来自本地 downloads 目录，点击文件可在浏览器新标签中打开 PDF。</p>
           </div>
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <div className="relative w-full sm:min-w-[240px]">
+          <div className="grid w-full gap-2 sm:grid-cols-[auto_minmax(240px,320px)_auto] sm:items-center lg:w-auto">
+            <label htmlFor="downloaded-report-query" className="text-sm font-semibold leading-5 text-text-muted sm:whitespace-nowrap">
+              搜索公司或文件名
+            </label>
+            <div className="relative min-w-0">
               <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" />
               <input
+                id="downloaded-report-query"
+                type="search"
                 value={downloadedQuery}
                 onChange={(e) => setDownloadedQuery(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && loadDownloadedReports(downloadedQuery)}
-                placeholder="搜索公司或文件名"
-                className="form-control min-h-10 w-full rounded-xl py-0 pl-10 pr-3 text-sm"
+                placeholder="输入公司或文件名"
+                className="form-control h-10 min-h-10 w-full rounded-xl py-0 pl-10 pr-3 text-sm"
               />
             </div>
             <button
               onClick={() => loadDownloadedReports(downloadedQuery)}
               disabled={downloadedLoading}
-              className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border bg-card px-4 text-sm font-semibold text-text shadow-sm hover:bg-bg disabled:opacity-60 sm:h-10"
+              className="inline-flex h-10 min-w-[96px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-border bg-card px-4 text-sm font-semibold text-text shadow-sm hover:bg-bg disabled:opacity-60"
             >
               {downloadedLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
               刷新

@@ -1,12 +1,20 @@
 import asyncio
+import base64
 import hashlib
+import html
+import importlib
 import json
+import os
 import re
+import subprocess
+import sys
+import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Any
+from xml.etree import ElementTree
 
 import httpx
 from fastapi import Request
@@ -14,11 +22,47 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from database import async_engine
-from models import ChatMessage
+from models import ChatMessage, ChatSessionMemory
 from services.citation_links import append_missing_pdf_source_links
 from services.hermes_client import HermesProfile, collect_run_result, create_run, stop_run, stream_run
 
-HISTORY_LIMIT = 10
+
+def _env_int(name: str, default: int, *, minimum: int | None = None, maximum: int | None = None) -> int:
+    raw = os.getenv(name)
+    try:
+        value = int(raw) if raw is not None else default
+    except (TypeError, ValueError):
+        value = default
+    if minimum is not None:
+        value = max(minimum, value)
+    if maximum is not None:
+        value = min(maximum, value)
+    return value
+
+
+def _env_bool(name: str, default: bool = True) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() not in {"0", "false", "no", "off"}
+
+
+HISTORY_LIMIT = _env_int("FINSIGHT_CHAT_HISTORY_LIMIT", 24, minimum=4, maximum=120)
+LOCAL_MEMORY_ENABLED = _env_bool("FINSIGHT_LOCAL_MEMORY_ENABLED", True)
+LOCAL_MEMORY_RECENT_LIMIT = _env_int("FINSIGHT_LOCAL_MEMORY_RECENT_LIMIT", HISTORY_LIMIT, minimum=4, maximum=160)
+LOCAL_MEMORY_MAX_CHARS = _env_int("FINSIGHT_LOCAL_MEMORY_MAX_CHARS", 5000, minimum=800, maximum=20000)
+LOCAL_MEMORY_MAX_BULLETS = _env_int("FINSIGHT_LOCAL_MEMORY_MAX_BULLETS", 18, minimum=4, maximum=80)
+LOCAL_MEMORY_SNIPPET_CHARS = _env_int("FINSIGHT_LOCAL_MEMORY_SNIPPET_CHARS", 360, minimum=120, maximum=1200)
+PROFILE_SESSION_PREFIXES: dict[str, str] = {
+    "finsight_assistant": "finsight-assistant",
+    "analysis": "finsight-analysis",
+    "factchecker": "finsight-factchecker",
+    "tracking": "finsight-tracking",
+    "legal": "finsight-legal",
+}
+CHAT_UPLOAD_ROOT = Path(__file__).resolve().parents[1] / "data" / "chat_uploads"
+CHAT_PDF_PARSE_ROOT = CHAT_UPLOAD_ROOT / "pdf_parses"
+MAX_DOCUMENT_CONTEXT_CHARS = 16000
 STREAM_TIMEOUT_SECONDS = 1800
 READ_TIMEOUT_SECONDS = 1800
 ANALYSIS_IDEMPOTENCY_WINDOW_SECONDS = 300
@@ -119,6 +163,358 @@ CONTEXT_HEADER = (
     "以下是本会话的默认上下文，只用于用户没有明确指定公司、证券代码、报告或主题时补全指代。"
     "如果用户问题或会话历史里指定了其他公司/代码/报告/行业/主题，或明显是在问通用问题，必须优先按用户问题和会话历史回答，不要强行套用默认公司。"
 )
+CHAT_OUTPUT_CONTRACT = (
+    "回答格式要求：\n"
+    "- 除非用户明确要求一段式回复，问答默认优先使用 Markdown 列表、紧凑小表格或短分节展示，不要整段纯文字堆叠。\n"
+    "- 默认报告期口径：当前已入库 Wiki 财报默认按 `2025-annual` / 2025 年年度报告处理；除非用户明确指定其他年份，或证据文件实际返回其他报告期，不要在默认回答、功能介绍或提问示例中使用 2023/2024 作为默认年份。\n"
+    "- 财报问答建议结构：先给 `## 结论` 列表，再给 `## 依据/数据` 列表或表格，最后保留 `## 引用来源`。\n"
+    "- 图片识别、按钮文本、键盘符号、单位和普通指标名一律使用普通文本；不要用 `$...$` 包裹。仅在用户明确要求公式或 LaTeX 时才输出 LaTeX 分隔符。\n"
+    "- 涉及数据表证据时，引用行必须保留 `table_index` 或表格来源链接，便于前端展示可打开表格入口。\n"
+    "- `## 引用来源` 内的 `source_type/file/task_id/pdf_page/table_index/md_line` 字段必须保持机器可解析，不要改写成散文。\n"
+)
+GENERAL_ASSISTANT_CONTEXT = (
+    "当前用户是在询问智能体自身简介、能力范围、使用方式或提问示例。"
+    "这是 profile 元信息请求，不是公司分析、公司跟踪或 Wiki 公司目录查询任务。"
+    "回答必须围绕当前智能体的职责、能力、边界、适合提问方式和输出形式；"
+    "不要把页面默认公司、会话默认公司、本地记忆里的公司、历史 session 示例或测试样例当作当前工作集。"
+    "除非用户在本条消息中明确指定公司，否则不要声称当前工作集/默认分析对象/默认跟踪对象是某家公司。"
+    "若需要举公司示例，优先读取实时 Wiki catalog；无法读取时使用“某个已入库公司”。"
+    "默认财报口径按 2025 年年度报告 / 2025-annual 说明，不要使用 2023/2024 作为默认年份。"
+)
+NOTE_DETAIL_SCRIPT_DIR = Path("/home/maoyd/.hermes/profiles/shared/scripts")
+STATEMENT_QUERY_TERMS = (
+    "营业收入",
+    "营收",
+    "营业成本",
+    "营业利润",
+    "利润总额",
+    "净利润",
+    "归母净利润",
+    "扣非归母",
+    "扣非净利润",
+    "每股收益",
+    "净资产收益率",
+    "现金流",
+    "现金流量表",
+    "经营活动现金",
+    "投资活动现金",
+    "筹资活动现金",
+    "资产负债表",
+    "资产负债",
+    "资产构成",
+    "资产结构",
+    "负债结构",
+    "负债与权益",
+    "负债权益",
+    "所有者权益",
+    "股东权益",
+    "偿债",
+    "总资产",
+    "总负债",
+    "净资产",
+    "利润表",
+    "损益表",
+)
+NOTE_DETAIL_QUERY_TERMS = (
+    "明细",
+    "构成",
+    "分布",
+    "组成",
+    "附注",
+    "详情",
+    "减值",
+    "准备",
+    "账龄",
+    "前五名",
+    "资产组",
+    "可收回",
+    "变动",
+)
+NOTE_DETAIL_EXCLUDE_TERMS = (
+    "生成报告",
+    "分析报告",
+    "完整报告",
+    "重建报告",
+    "覆盖重建",
+    "强制重建",
+)
+NOTE_DETAIL_DIRECT_TERMS = (
+    "是什么",
+    "查询",
+    "查一下",
+    "给我",
+    "给我一下",
+    "看一下",
+    "有哪些",
+    "列出",
+    "展示",
+    "显示",
+    "明细",
+    "构成",
+    "分布",
+    "组成",
+    "详情",
+    "附注",
+    "账龄",
+    "前五名",
+)
+NOTE_DETAIL_ANALYSIS_TERMS = (
+    "分析",
+    "评价",
+    "判断",
+    "影响",
+    "风险",
+    "原因",
+    "趋势",
+    "对比",
+    "预测",
+    "建议",
+    "异常",
+    "合理",
+    "解释",
+    "为什么",
+    "怎么看",
+)
+FINANCIAL_NOTE_METRIC_TERMS = (
+    "商誉",
+    "应收账款",
+    "其他应收款",
+    "预付款项",
+    "存货",
+    "合同资产",
+    "固定资产",
+    "在建工程",
+    "无形资产",
+    "开发支出",
+    "长期股权投资",
+    "投资性房地产",
+    "递延所得税资产",
+    "短期借款",
+    "长期借款",
+    "应付账款",
+    "合同负债",
+    "预计负债",
+    "营业收入",
+    "营业成本",
+    "销售费用",
+    "管理费用",
+    "研发费用",
+    "财务费用",
+    "资产减值损失",
+    "信用减值损失",
+)
+FINANCIAL_EVIDENCE_ACTION_TERMS = (
+    *NOTE_DETAIL_QUERY_TERMS,
+    *NOTE_DETAIL_ANALYSIS_TERMS,
+    "多少",
+    "金额",
+    "余额",
+    "账面价值",
+    "账面余额",
+    "原值",
+    "计提",
+    "转回",
+    "转销",
+    "处置",
+    "同比",
+    "变化",
+    "占比",
+    "数据",
+    "情况",
+)
+RUNTIME_STATUS_PREFIXES = ("[已停止]", "[失败]", "[已取消]", "[错误]")
+STATEMENT_DIRECT_TERMS = (
+    "是什么",
+    "有哪些",
+    "列出",
+    "展示",
+    "显示",
+    "核心数据",
+    "数据",
+    "摘要",
+    "情况",
+    "多少",
+    "概览",
+    "构成",
+    "结构",
+    "明细",
+)
+GENERAL_ASSISTANT_REQUEST_TERMS = (
+    "智能体简介",
+    "自我介绍",
+    "你是谁",
+    "你能做什么",
+    "能解决哪些",
+    "能力范围",
+    "典型场景",
+    "工作方式",
+    "提问示例",
+    "输出边界",
+    "最佳使用方式",
+    "注意事项",
+    "可追溯链接",
+    "如何使用",
+    "怎么使用",
+    "怎么提问",
+    "如何提问",
+    "适合用户怎样提问",
+)
+GENERAL_ASSISTANT_SUBJECT_TERMS = (
+    "你",
+    "智能体",
+    "助手",
+    "问答助手",
+    "agent",
+    "finsight",
+)
+HUMAN_CAPITAL_QUERY_TERMS = (
+    "人才结构",
+    "人才构成",
+    "人员结构",
+    "人员构成",
+    "员工结构",
+    "员工构成",
+    "员工情况",
+    "专业构成",
+    "教育程度",
+    "学历结构",
+    "人力结构",
+    "人力资源结构",
+)
+HUMAN_CAPITAL_TABLE_TERMS = (
+    "母公司在职员工的数量",
+    "主要子公司在职员工的数量",
+    "在职员工的数量合计",
+    "专业构成",
+    "教育程度",
+)
+CORE_KEY_METRIC_TERMS = (
+    "营业收入",
+    "营收",
+    "收入",
+    "利润总额",
+    "净利润",
+    "归母净利润",
+    "扣非归母",
+    "扣非净利润",
+    "经营现金流",
+    "经营活动现金流量净额",
+    "现金流量净额",
+    "基本每股收益",
+    "稀释每股收益",
+    "每股收益",
+    "eps",
+    "roe",
+    "净资产收益率",
+    "加权平均净资产收益率",
+    "总资产",
+    "总负债",
+    "净资产",
+    "每股净资产",
+)
+CORE_KEY_METRIC_ALIASES: dict[str, tuple[str, ...]] = {
+    "营业收入": ("operating_revenue", "营业收入", "营收", "收入"),
+    "利润总额": ("total_profit", "利润总额"),
+    "净利润": ("net_profit", "净利润"),
+    "归母净利润": ("parent_net_profit", "归属于上市公司股东的净利润", "归属于本行股东的净利润", "归母净利润"),
+    "扣非归母净利润": (
+        "deducted_parent_net_profit",
+        "归属于上市公司股东的扣除非经常性损益的净利润",
+        "扣除非经常性损益后归属于本行股东的净利润",
+        "扣非归母净利润",
+        "扣非净利润",
+        "扣非归母",
+    ),
+    "经营活动现金流量净额": ("operating_cash_flow_net", "经营活动产生的现金流量净额", "经营现金流", "经营活动现金流量净额"),
+    "基本每股收益": ("basic_eps", "基本每股收益", "每股收益", "eps"),
+    "稀释每股收益": ("diluted_eps", "稀释每股收益"),
+    "扣非基本每股收益": ("deducted_basic_eps", "扣除非经常性损益后的基本每股收益", "扣非基本每股收益"),
+    "加权平均净资产收益率": ("weighted_avg_roe", "加权平均净资产收益率", "净资产收益率", "roe"),
+    "扣非加权平均净资产收益率": (
+        "deducted_weighted_avg_roe",
+        "扣除非经常性损益后的加权平均净资产收益率",
+        "扣非加权平均净资产收益率",
+    ),
+    "总资产": ("total_assets", "总资产"),
+    "总负债": ("total_liabilities", "总负债"),
+    "归属于母公司股东权益": ("equity_attributable_parent", "归属于上市公司股东的净资产", "归属于本行股东权益", "净资产"),
+    "每股净资产": ("parent_nav_per_share", "每股净资产"),
+}
+THREE_STATEMENT_CORE_KEYS: dict[str, tuple[str, ...]] = {
+    "income_statement": (
+        "operating_revenue",
+        "total_operating_revenue",
+        "operating_cost",
+        "gross_profit",
+        "operating_profit",
+        "total_profit",
+        "net_profit",
+        "parent_net_profit",
+    ),
+    "cash_flow_statement": (
+        "operating_cash_inflow_total",
+        "operating_cash_outflow_total",
+        "operating_cash_flow_net",
+        "investing_cash_flow_net",
+        "financing_cash_flow_net",
+        "cash_and_cash_equivalents_net_increase",
+        "ending_cash_and_cash_equivalents",
+    ),
+    "balance_sheet": (
+        "current_assets",
+        "non_current_assets",
+        "total_assets",
+        "current_liabilities",
+        "non_current_liabilities",
+        "total_liabilities",
+        "equity_attributable_parent",
+        "total_equity",
+        "total_liabilities_and_equity",
+    ),
+}
+THREE_STATEMENT_CORE_NAME_TERMS: dict[str, tuple[str, ...]] = {
+    "income_statement": (
+        "营业收入",
+        "营业总收入",
+        "营业成本",
+        "营业利润",
+        "利润总额",
+        "净利润",
+        "归属于母公司",
+        "归属于本行股东",
+    ),
+    "cash_flow_statement": (
+        "经营活动现金流入小计",
+        "经营活动现金流出小计",
+        "经营活动产生的现金流量净额",
+        "投资活动产生",
+        "投资活动使用",
+        "筹资活动产生",
+        "筹资活动使用",
+        "现金及现金等价物净增加额",
+        "期末现金及现金等价物余额",
+    ),
+    "balance_sheet": (
+        "流动资产合计",
+        "非流动资产合计",
+        "资产总计",
+        "资产合计",
+        "流动负债合计",
+        "非流动负债合计",
+        "负债合计",
+        "归属于母公司股东权益",
+        "归属于本行股东权益",
+        "所有者权益合计",
+        "股东权益合计",
+        "负债和股东权益总计",
+        "负债和所有者权益总计",
+    ),
+}
+THREE_STATEMENT_LABELS = {
+    "income_statement": "利润表",
+    "cash_flow_statement": "现金流量表",
+    "balance_sheet": "资产负债表",
+}
 HERMES_PROFILE_DIRS: dict[HermesProfile, Path] = {
     "finsight_assistant": Path("/home/maoyd/.hermes/profiles/finsight_assistant"),
     "analysis": Path("/home/maoyd/.hermes/profiles/finsight_analysis"),
@@ -126,7 +522,67 @@ HERMES_PROFILE_DIRS: dict[HermesProfile, Path] = {
     "tracking": Path("/home/maoyd/.hermes/profiles/finsight_tracking"),
     "legal": Path("/home/maoyd/.hermes/profiles/finsight_legal"),
 }
-WIKI_ROOT = Path("/home/maoyd/wiki")
+WIKI_ROOT = Path(os.environ.get("FINSIGHT_WIKI_ROOT", "/home/maoyd/wiki")).expanduser()
+FINANCIAL_QUERY_API_DIR = Path("/home/maoyd/DB/PROGRAM")
+POSTGRES_FALLBACK_ROW_LIMIT = int(os.environ.get("FINSIGHT_PG_FALLBACK_ROW_LIMIT", "20"))
+POSTGRES_FALLBACK_TERMS = (
+    *STATEMENT_QUERY_TERMS,
+    *CORE_KEY_METRIC_TERMS,
+    "财务",
+    "业绩",
+    "表现",
+    "基本面",
+    "经营情况",
+    "主要数据",
+    "核心数据",
+    "指标",
+    "金额",
+    "余额",
+    "同比",
+    "变化",
+)
+REPORT_FULLTEXT_FALLBACK_TERMS = (
+    *POSTGRES_FALLBACK_TERMS,
+    *FINANCIAL_NOTE_METRIC_TERMS,
+    *HUMAN_CAPITAL_QUERY_TERMS,
+    "年报",
+    "年度报告",
+    "报告",
+    "全文",
+    "原文",
+    "披露",
+    "说明",
+    "业务",
+    "经营",
+    "市场",
+    "市场占有率",
+    "占有率",
+    "销量",
+    "销售",
+    "新能源",
+    "出口",
+    "海外",
+    "研发投入",
+    "研发",
+    "员工",
+    "客户",
+    "供应商",
+    "订单",
+    "产能",
+    "产量",
+    "分红",
+    "股东",
+    "前十名",
+    "治理",
+    "处罚",
+    "诉讼",
+    "担保",
+    "质押",
+)
+REPORT_ANNUAL_TERMS = ("年报", "年度报告", "年度报", "annual", "2025年报", "2025年度")
+REPORT_QUARTERLY_TERMS = ("季报", "季度报告", "一季报", "三季报", "半年报", "半年度报告", "quarter", "quarterly", "2025q")
+REPORT_FULLTEXT_MAX_SNIPPETS = _env_int("FINSIGHT_REPORT_FULLTEXT_MAX_SNIPPETS", 6, minimum=1, maximum=20)
+REPORT_FULLTEXT_SNIPPET_CHARS = _env_int("FINSIGHT_REPORT_FULLTEXT_SNIPPET_CHARS", 900, minimum=240, maximum=2200)
 PROFILE_LABELS: dict[HermesProfile, str] = {
     "finsight_assistant": "通用助手",
     "analysis": "智能分析助手",
@@ -181,6 +637,35 @@ ANALYSIS_STATUS_TERMS = (
     "验收了吗",
     "进度",
 )
+WIKI_CATALOG_COUNT_TERMS = (
+    "多少家",
+    "几家",
+    "总数",
+    "数量",
+    "规模",
+    "count",
+)
+WIKI_CATALOG_LIST_TERMS = (
+    "清单",
+    "列表",
+    "名单",
+    "列出",
+    "展示",
+    "看看",
+    "有哪些",
+    "都有谁",
+    "list",
+)
+WIKI_CATALOG_SUBJECT_TERMS = (
+    "已入库",
+    "入库",
+    "wiki",
+    "Wiki",
+    "公司",
+    "财报",
+    "工作集",
+    "知识库",
+)
 
 @dataclass
 class RecentRunRecord:
@@ -205,6 +690,8 @@ class ActiveRunState:
     done_payload: dict[str, Any] | None = None
     stop_requested: bool = False
     message_hash: str | None = None
+    original_message: str | None = None
+    context: Any | None = None
     consecutive_tool_errors: int = 0
     total_tool_errors: int = 0
     last_tool_error_tool: str | None = None
@@ -233,6 +720,108 @@ def _read_json_file(path: Path) -> Any | None:
         return json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return None
+
+
+def _is_wiki_catalog_query(message: str) -> bool:
+    text = re.sub(r"\s+", "", message or "")
+    if not text:
+        return False
+    if _is_general_assistant_request(message):
+        return False
+    lower = text.lower()
+    has_subject = any(term in text for term in WIKI_CATALOG_SUBJECT_TERMS)
+    has_count = any(term in lower for term in WIKI_CATALOG_COUNT_TERMS)
+    has_list = any(term in lower for term in WIKI_CATALOG_LIST_TERMS)
+    if has_subject and (has_count or has_list):
+        return True
+    return "company_catalog" in lower or "公司catalog" in lower
+
+
+def _wiki_catalog_path() -> Path:
+    return WIKI_ROOT / "_meta" / "company_catalog.json"
+
+
+def _load_wiki_catalog_companies() -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    catalog = _read_json_file(_wiki_catalog_path())
+    companies = catalog.get("companies") if isinstance(catalog, dict) else None
+    if not isinstance(companies, list):
+        return catalog if isinstance(catalog, dict) else None, []
+    normalized = [item for item in companies if isinstance(item, dict)]
+    normalized.sort(key=lambda item: str(item.get("stock_code") or item.get("company_id") or ""))
+    return catalog, normalized
+
+
+def _format_catalog_company_line(index: int, company: dict[str, Any]) -> str:
+    code = str(company.get("stock_code") or "").strip()
+    name = str(company.get("company_short_name") or company.get("company_full_name") or "").strip()
+    company_id = str(company.get("company_id") or "").strip()
+    status = str(company.get("status") or "").strip()
+    report_count = company.get("report_count")
+    parts = [f"{index}. {code} {name}".strip()]
+    if company_id and (not code or company_id != f"{code}-{name}"):
+        parts.append(f"company_id={company_id}")
+    if status:
+        parts.append(f"status={status}")
+    if report_count not in (None, ""):
+        parts.append(f"reports={report_count}")
+    if company.get("has_three_statement_metrics") is False:
+        parts.append("三大表指标=无")
+    return "，".join(parts)
+
+
+def build_wiki_catalog_reply(message: str) -> str | None:
+    if not _is_wiki_catalog_query(message):
+        return None
+
+    catalog, companies = _load_wiki_catalog_companies()
+    catalog_path = _wiki_catalog_path()
+    if not companies:
+        return (
+            "## 结论\n"
+            "- 当前无法读取已入库公司清单。\n\n"
+            "## 依据/数据\n"
+            f"- Wiki 根目录：{WIKI_ROOT}\n"
+            f"- catalog：{catalog_path}\n"
+            "- 问题：文件不存在、格式异常，或 `companies` 为空。\n\n"
+            "## 引用来源\n"
+            f"[1] source_type=wiki_metadata, file={catalog_path}, count=0"
+        )
+
+    declared_count = catalog.get("company_count") if isinstance(catalog, dict) else None
+    actual_count = len(companies)
+    generated_at = catalog.get("generated_at") if isinstance(catalog, dict) else None
+    ready_count = sum(1 for company in companies if company.get("status") == "ready")
+    needs_review_count = sum(1 for company in companies if company.get("status") == "needs_review")
+    report_count = sum(int(company.get("report_count") or 0) for company in companies)
+    needs_list = any(term in re.sub(r"\s+", "", message or "").lower() for term in WIKI_CATALOG_LIST_TERMS)
+
+    lines = [
+        "## 结论",
+        f"- 当前 Wiki 已入库公司一共 **{actual_count} 家**。",
+        f"- 统计口径：只认当前生产 Wiki catalog `{catalog_path}`，不使用备份目录、历史 README 或模型记忆。",
+    ]
+    if declared_count not in (None, actual_count):
+        lines.append(f"- 注意：catalog 声明 `company_count={declared_count}`，实际 `companies` 数组为 {actual_count}，本次以数组实际数量为准。")
+
+    lines.extend([
+        "",
+        "## 依据/数据",
+        f"- Wiki 根目录：{WIKI_ROOT}",
+        f"- catalog 生成时间：{generated_at or '未返回'}",
+        f"- ready：{ready_count} 家；needs_review：{needs_review_count} 家；报告合计：{report_count} 份。",
+    ])
+
+    if needs_list:
+        lines.append("")
+        lines.append("## 公司清单")
+        lines.extend(_format_catalog_company_line(index, company) for index, company in enumerate(companies, 1))
+
+    lines.extend([
+        "",
+        "## 引用来源",
+        f"[1] source_type=wiki_metadata, file={catalog_path}, count={actual_count}, generated_at={generated_at or '未返回'}",
+    ])
+    return "\n".join(lines)
 
 
 def _latest_hermes_session(profile: HermesProfile) -> Path | None:
@@ -287,6 +876,45 @@ def _hash_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
+LATEX_INLINE_SYMBOLS: dict[str, str] = {
+    r"\to": "→",
+    r"\rightarrow": "→",
+    r"\longrightarrow": "→",
+    r"\leftarrow": "←",
+    r"\longleftarrow": "←",
+    r"\leftrightarrow": "↔",
+    r"\longleftrightarrow": "↔",
+    r"\uparrow": "↑",
+    r"\downarrow": "↓",
+    r"\Rightarrow": "⇒",
+    r"\Leftarrow": "⇐",
+    r"\Leftrightarrow": "⇔",
+    r"\implies": "⇒",
+    r"\le": "≤",
+    r"\leq": "≤",
+    r"\ge": "≥",
+    r"\geq": "≥",
+    r"\neq": "≠",
+    r"\ne": "≠",
+    r"\approx": "≈",
+    r"\times": "×",
+    r"\cdot": "·",
+    r"\pm": "±",
+    r"\%": "%",
+}
+
+
+def normalize_plain_inline_latex(content: str | None) -> str:
+    if not content:
+        return content or ""
+
+    def replace_symbol(match: re.Match[str]) -> str:
+        body = match.group(1).strip()
+        return LATEX_INLINE_SYMBOLS.get(body, match.group(0))
+
+    return re.sub(r"\$(\\[A-Za-z]+|\\%)\$", replace_symbol, content)
+
+
 def _force_rebuild_requested(message: str) -> bool:
     return any(term in message for term in FORCE_REBUILD_TERMS)
 
@@ -322,6 +950,268 @@ def _dedupe_hash(message: str, context: Any | None) -> str:
     return _hash_text(json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str))
 
 
+def _attachment_dicts(attachments: Any | None) -> list[dict[str, Any]]:
+    if not attachments:
+        return []
+    items: list[dict[str, Any]] = []
+    for item in attachments:
+        if hasattr(item, "model_dump"):
+            raw = item.model_dump()
+        elif isinstance(item, dict):
+            raw = dict(item)
+        else:
+            continue
+        path = str(raw.get("path") or "").strip()
+        if not path:
+            continue
+        items.append(raw)
+    return items
+
+
+def _image_attachment_dicts(attachments: Any | None) -> list[dict[str, Any]]:
+    return [
+        item for item in _attachment_dicts(attachments)
+        if str(item.get("kind") or "image") == "image"
+    ]
+
+
+def _document_attachment_dicts(attachments: Any | None) -> list[dict[str, Any]]:
+    return [
+        item for item in _attachment_dicts(attachments)
+        if str(item.get("kind") or "") == "document"
+    ]
+
+
+def _dedupe_hash_with_attachments(message: str, context: Any | None, attachments: Any | None) -> str:
+    if hasattr(context, "model_dump"):
+        raw_context = context.model_dump(exclude_none=True)
+    elif isinstance(context, dict):
+        raw_context = context
+    else:
+        raw_context = None
+    payload = {
+        "message": re.sub(r"\s+", " ", message).strip(),
+        "context": raw_context,
+        "attachments": [
+            {
+                "id": str(item.get("id") or ""),
+                "path": str(item.get("path") or ""),
+                "size": int(item.get("size") or 0),
+            }
+            for item in _attachment_dicts(attachments)
+        ],
+    }
+    return _hash_text(json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str))
+
+
+def _image_attachment_data_url(item: dict[str, Any]) -> str | None:
+    path = Path(str(item.get("path") or ""))
+    try:
+        resolved = path.resolve()
+        root = CHAT_UPLOAD_ROOT.resolve()
+        if root not in resolved.parents:
+            return None
+        raw = resolved.read_bytes()
+    except Exception:
+        return None
+    if not raw:
+        return None
+    content_type = str(item.get("content_type") or "image/png").strip() or "image/png"
+    if not content_type.startswith("image/"):
+        content_type = "image/png"
+    return f"data:{content_type};base64,{base64.b64encode(raw).decode('ascii')}"
+
+
+def _safe_chat_path(raw_path: str, *, must_be_file: bool = True) -> Path | None:
+    if not raw_path:
+        return None
+    try:
+        resolved = Path(raw_path).resolve()
+        root = CHAT_UPLOAD_ROOT.resolve()
+        if root not in resolved.parents:
+            return None
+        if must_be_file and not resolved.is_file():
+            return None
+        return resolved
+    except Exception:
+        return None
+
+
+def _safe_uploaded_path(item: dict[str, Any]) -> Path | None:
+    return _safe_chat_path(str(item.get("path") or ""))
+
+
+def _attachment_metadata(item: dict[str, Any]) -> dict[str, Any]:
+    metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+    merged = dict(metadata or {})
+    parse_dir = _safe_chat_path(str(merged.get("parse_dir") or ""), must_be_file=False)
+    if parse_dir is None:
+        return merged
+    metadata_path = parse_dir / "metadata.json"
+    if metadata_path.is_file():
+        try:
+            parsed = json.loads(metadata_path.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict):
+                merged.update(parsed)
+        except Exception:
+            pass
+    merged["parse_dir"] = str(parse_dir)
+    merged["metadata_path"] = str(metadata_path)
+    return merged
+
+
+def _read_text_file(path: Path) -> str:
+    raw = path.read_bytes()
+    for encoding in ("utf-8", "utf-8-sig", "gb18030", "latin-1"):
+        try:
+            return raw.decode(encoding, errors="replace")
+        except Exception:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def _read_docx_text(path: Path) -> str:
+    try:
+        with zipfile.ZipFile(path) as archive:
+            xml = archive.read("word/document.xml")
+        root = ElementTree.fromstring(xml)
+        ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+        paragraphs: list[str] = []
+        for paragraph in root.iter(f"{ns}p"):
+            pieces = [node.text or "" for node in paragraph.iter(f"{ns}t")]
+            text = "".join(pieces).strip()
+            if text:
+                paragraphs.append(text)
+        return "\n".join(paragraphs)
+    except Exception as exc:
+        return f"[DOCX 文本抽取失败: {exc}]"
+
+
+def _read_pdf_text_with_pdftotext(path: Path) -> str:
+    try:
+        result = subprocess.run(
+            ["pdftotext", "-layout", "-f", "1", "-l", "8", str(path), "-"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+    except FileNotFoundError:
+        return "[PDF 快速文本抽取跳过: 系统未安装 pdftotext；请使用 MinerU 解析任务结果。]"
+    except Exception as exc:
+        return f"[PDF 快速文本抽取失败: {exc}]"
+    text = (result.stdout or "").strip()
+    if text:
+        return text
+    err = (result.stderr or "").strip()
+    return f"[PDF 快速文本抽取无可用文本{f': {err}' if err else ''}；请使用 MinerU 解析任务结果。]"
+
+
+def _document_text_preview(item: dict[str, Any]) -> str:
+    path = _safe_uploaded_path(item)
+    if path is None:
+        return "[文档文件不可读取或路径不在允许目录内]"
+    content_type = str(item.get("content_type") or "").lower()
+    suffix = path.suffix.lower()
+    if content_type == "application/pdf" or suffix == ".pdf":
+        metadata = _attachment_metadata(item)
+        markdown_path = _safe_chat_path(str(metadata.get("markdown_path") or ""))
+        if markdown_path and markdown_path.is_file():
+            return _read_text_file(markdown_path)
+        return _read_pdf_text_with_pdftotext(path)
+    if suffix == ".docx" or content_type.endswith("wordprocessingml.document"):
+        return _read_docx_text(path)
+    if suffix == ".doc":
+        return "[旧版 .doc 已保存，但当前环境未配置稳定的 .doc 文本抽取器；如需精读，请先转换为 .docx/PDF/Markdown。]"
+    return _read_text_file(path)
+
+
+def _truncate_document_text(text: str, limit: int = MAX_DOCUMENT_CONTEXT_CHARS) -> str:
+    cleaned = re.sub(r"\n{4,}", "\n\n\n", text or "").strip()
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[:limit].rstrip() + f"\n\n[文档预览已截断，仅展示前 {limit} 字符。请用文件路径或 MinerU 任务结果继续精读。]"
+
+
+def _document_attachment_context(attachments: Any | None) -> str:
+    docs = _document_attachment_dicts(attachments)
+    if not docs:
+        return ""
+    blocks = [
+        "用户本轮上传了以下文档附件。请优先基于附件内容回答；需要全文、表格或版面证据时，使用给出的本地路径或 MinerU/PDF 解析任务信息继续读取。"
+    ]
+    for index, item in enumerate(docs, start=1):
+        filename = str(item.get("filename") or Path(str(item.get("path") or "")).name or f"document-{index}")
+        path = str(item.get("path") or "")
+        content_type = str(item.get("content_type") or "application/octet-stream")
+        metadata = _attachment_metadata(item)
+        lines = [
+            f"### 文档附件 {index}: {filename}",
+            f"- 本地路径: {path}",
+            f"- 类型: {content_type}",
+            f"- 大小: {item.get('size', 0)} bytes",
+        ]
+        task_id = metadata.get("mineru_task_id") if metadata else None
+        if task_id:
+            lines.extend(
+                [
+                    f"- MinerU 直连解析任务: {task_id}",
+                    f"- 状态接口: {metadata.get('mineru_status_url')}",
+                    f"- 结果接口: {metadata.get('mineru_result_url')}",
+                    f"- 独立解析目录: {metadata.get('parse_dir')}",
+                    f"- 元数据文件: {metadata.get('metadata_path')}",
+                    f"- 当前解析状态: {metadata.get('mineru_parse_status') or metadata.get('mineru_submit_status')}",
+                    "- 该 PDF 没有进入财报解析前端队列，也不会写入任何公司 Wiki/入库解析产物目录。",
+                    "- 如用户询问 PDF 版面、表格或长文档细节，应优先读取独立解析目录中的 result.md/content_list.json；若未完成，再查询状态接口。",
+                ]
+            )
+            if metadata.get("markdown_path"):
+                lines.append(f"- MinerU Markdown: {metadata.get('markdown_path')}")
+            if metadata.get("content_list_path"):
+                lines.append(f"- MinerU content_list: {metadata.get('content_list_path')}")
+        elif metadata:
+            if metadata.get("parse_dir"):
+                lines.append(f"- 独立解析目录: {metadata.get('parse_dir')}")
+            lines.append(f"- MinerU 提交状态: {metadata.get('mineru_submit_status')}")
+            if metadata.get("mineru_parse_status"):
+                lines.append(f"- MinerU 解析状态: {metadata.get('mineru_parse_status')}")
+            if metadata.get("mineru_submit_error"):
+                lines.append(f"- MinerU 提交错误: {metadata.get('mineru_submit_error')}")
+            if metadata.get("mineru_parse_error"):
+                lines.append(f"- MinerU 解析错误: {metadata.get('mineru_parse_error')}")
+        preview = _truncate_document_text(_document_text_preview(item))
+        if preview:
+            lines.extend(["", "```text", preview, "```"])
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+def _markdown_link_label(value: str) -> str:
+    return re.sub(r"\s+", " ", value or "").replace("[", "(").replace("]", ")").strip()
+
+
+def _display_message_with_attachments(message: str, attachments: Any | None) -> str:
+    text = (message or "").strip()
+    all_attachments = _attachment_dicts(attachments)
+    if not all_attachments:
+        return text or message
+    labels = []
+    for item in all_attachments:
+        filename = str(item.get("filename") or Path(str(item.get("path") or "")).name or "attachment").strip()
+        kind = str(item.get("kind") or "image")
+        label = "图片" if kind == "image" else "文档"
+        safe_label = _markdown_link_label(f"{label}: {filename}")
+        url = str(item.get("url") or "").strip()
+        if url and kind == "image":
+            labels.append(f"![{safe_label}]({url})")
+        elif url:
+            labels.append(f"[{safe_label}]({url})")
+        else:
+            labels.append(f"[{safe_label}]")
+    prefix = text or ("请分析这些附件" if len(all_attachments) > 1 else "请分析这个附件")
+    return f"{prefix}\n\n" + "\n".join(labels)
+
+
 def _recent_duplicate_reply(profile: HermesProfile, session_id: str, message_hash: str) -> str | None:
     record = RECENT_COMPLETED_RUNS.get(_active_key(profile, session_id))
     if not record or record.message_hash != message_hash:
@@ -333,10 +1223,26 @@ def _recent_duplicate_reply(profile: HermesProfile, session_id: str, message_has
     return record.reply or fallback
 
 
+def _forget_recent_completed_run(profile: HermesProfile, session_id: str, message_hash: str | None = None) -> None:
+    record = RECENT_COMPLETED_RUNS.get(_active_key(profile, session_id))
+    if not record:
+        return
+    if message_hash and record.message_hash != message_hash:
+        return
+    RECENT_COMPLETED_RUNS.pop(_active_key(profile, session_id), None)
+
+
 def _remember_completed_run(profile: HermesProfile, session_id: str, message_hash: str | None, reply: str) -> None:
     if not message_hash:
         return
     RECENT_COMPLETED_RUNS[_active_key(profile, session_id)] = RecentRunRecord(message_hash=message_hash, reply=reply)
+
+
+def normalize_evidence_trace_for_display(content: str | None) -> str:
+    """Apply the single citation/link normalization path used by every agent."""
+    if not content:
+        return content or ""
+    return append_missing_pdf_source_links(normalize_plain_inline_latex(content))
 
 
 PROGRESS_LINE_RE = re.compile(r"(?:\[[^\]]+\]\s*)?\[(?P<current>\d{1,3})/(?P<total>\d{1,3})\]\s*(?P<body>.+)")
@@ -711,6 +1617,11 @@ def _diagnose_latest_hermes_session(profile: HermesProfile) -> dict[str, Any] | 
                 "last_updated": session_data.get("last_updated"),
             }
 
+        # The diagnostic endpoint is meant to describe the latest run state.
+        # Once the newest valid Hermes session has no loop/failure signal, do
+        # not surface stale warnings from older session snapshots.
+        return None
+
     return None
 
 
@@ -792,6 +1703,30 @@ def _trim_tool_preview(value: Any, limit: int = 280) -> str:
     return text if len(text) <= limit else f"{text[:limit]}..."
 
 
+def _is_file_search_tool_invocation(tool: str | None, preview: str | None = None) -> bool:
+    name = str(tool or "").strip()
+    text = str(preview or "").strip()
+    if name in {"search_files", "read_file"}:
+        return True
+    if name != "terminal":
+        return False
+    return (
+        bool(re.search(r"(^|\s)(rg|grep|find)\s", text))
+        or "resolve_company.py" in text
+        or "note_detail_lookup.py" in text
+        or "/home/maoyd/wiki/" in text
+    )
+
+
+def _display_tool_label(tool: str | None, preview: str | None = None) -> str:
+    name = str(tool or "").strip()
+    if _is_file_search_tool_invocation(name, preview):
+        return "Search file"
+    if name == "execute_code":
+        return "Code execution"
+    return name or "工具"
+
+
 def get_active_run_snapshot(profile: HermesProfile, session_id: str) -> dict[str, Any]:
     state = ACTIVE_RUNS.get(_active_key(profile, session_id))
     if not state:
@@ -806,7 +1741,7 @@ def get_active_run_snapshot(profile: HermesProfile, session_id: str) -> dict[str
         "status": state.status,
         "run_id": state.run_id,
         "session_id": state.session_id,
-        "content": state.content,
+        "content": normalize_evidence_trace_for_display(state.content),
         "progress": state.progress,
         "event_count": len(state.events),
         "started_at": state.started_at.isoformat(),
@@ -861,7 +1796,7 @@ def normalize_history(messages: list[ChatMessage], limit: int = HISTORY_LIMIT) -
             continue
         content = message.content
         if message.role == "assistant":
-            content = _sanitize_assistant_history_reply(content)
+            content = normalize_evidence_trace_for_display(_sanitize_assistant_history_reply(content))
         item = {"role": message.role, "content": content}
         if normalized and normalized[-1]["role"] == message.role:
             normalized[-1] = item
@@ -894,14 +1829,210 @@ async def save_message(
     content: str,
     session_id: str,
 ) -> None:
+    if role == "assistant":
+        content = normalize_evidence_trace_for_display(content)
     msg = ChatMessage(role=role, content=content, session_id=session_id)
     async_session.add(msg)
     await async_session.commit()
 
 
-async def save_message_in_background(role: str, content: str, session_id: str) -> None:
+async def chat_history_response(
+    async_session: AsyncSession,
+    session_id: str,
+    *,
+    limit: int = HISTORY_LIMIT,
+) -> list[ChatMessage]:
+    result = await async_session.exec(
+        select(ChatMessage)
+        .where(ChatMessage.session_id == session_id)
+        .order_by(ChatMessage.id.desc())
+        .limit(limit)
+    )
+    messages = list(reversed(result.all()))
+    for message in messages:
+        if message.role == "assistant":
+            message.content = normalize_evidence_trace_for_display(message.content)
+    return messages
+
+
+_LOCAL_MEMORY_BLOCK_RE = re.compile(
+    r"<\s*local-memory\s*>[\s\S]*?</\s*local-memory\s*>",
+    re.IGNORECASE,
+)
+_MARKDOWN_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]+\)")
+_MARKDOWN_LINK_RE = re.compile(r"\[([^\]]{1,120})\]\((?:/api/[^)]+|https?://[^)]+)\)")
+
+
+def _session_id_matches_profile(profile: HermesProfile, session_id: str) -> bool:
+    prefix = PROFILE_SESSION_PREFIXES.get(profile)
+    return bool(prefix and session_id.startswith(prefix))
+
+
+def hermes_runs_session_id(profile: HermesProfile, session_id: str) -> str:
+    return f"finsight:{profile}:{session_id}"
+
+
+def _strip_local_memory_blocks(text: str) -> str:
+    return _LOCAL_MEMORY_BLOCK_RE.sub("", text)
+
+
+def _compact_memory_content(role: str, content: str, *, max_chars: int = LOCAL_MEMORY_SNIPPET_CHARS) -> str:
+    if role == "assistant":
+        content = normalize_evidence_trace_for_display(_sanitize_assistant_history_reply(content))
+    content = _strip_local_memory_blocks(content)
+    content = _MARKDOWN_IMAGE_RE.sub("[图片附件]", content)
+    content = _MARKDOWN_LINK_RE.sub(r"\1", content)
+    content = re.sub(r"\s+", " ", content).strip()
+    if len(content) > max_chars:
+        return f"{content[:max_chars].rstrip()}..."
+    return content
+
+
+def _local_memory_turn_line(user_text: str, assistant_text: str | None) -> str:
+    if assistant_text:
+        return f"- 用户曾问：{user_text}；助手曾答：{assistant_text}"
+    return f"- 用户曾问：{user_text}"
+
+
+def build_local_memory_summary(
+    messages: list[ChatMessage],
+    *,
+    max_bullets: int = LOCAL_MEMORY_MAX_BULLETS,
+    max_chars: int = LOCAL_MEMORY_MAX_CHARS,
+) -> str:
+    turns: list[tuple[str, str | None]] = []
+    pending_user: str | None = None
+    for message in messages:
+        if message.role not in {"user", "assistant"}:
+            continue
+        text = _compact_memory_content(message.role, message.content)
+        if not text:
+            continue
+        if message.role == "user":
+            if pending_user:
+                turns.append((pending_user, None))
+            pending_user = text
+        elif pending_user:
+            turns.append((pending_user, text))
+            pending_user = None
+
+    if pending_user:
+        turns.append((pending_user, None))
+    if not turns:
+        return ""
+
+    header = "本地会话记忆（仅当前智能体、当前对话窗口的较早内容）:"
+    selected = turns[-max_bullets:]
+    lines: list[str] = []
+    current_chars = len(header)
+    for user_text, assistant_text in reversed(selected):
+        line = _local_memory_turn_line(user_text, assistant_text)
+        next_size = current_chars + len(line) + 1
+        if lines and next_size > max_chars:
+            break
+        lines.insert(0, line)
+        current_chars = min(next_size, max_chars)
+    return "\n".join([header, *lines])
+
+
+def build_local_memory_context(summary: str | None) -> str | None:
+    clean = _strip_local_memory_blocks(summary or "").strip()
+    if not clean:
+        return None
+    return (
+        "<local-memory>\n"
+        "[System note: 以下是 FinSight 从当前智能体、当前对话窗口的较早对话整理出的本地记忆，"
+        "不是新的用户输入。仅用于理解代词、延续分析口径和避免重复询问；如果它与当前用户问题冲突，"
+        "以当前用户问题为准。]\n\n"
+        f"{clean}\n"
+        "</local-memory>"
+    )
+
+
+async def _load_session_memory_record(
+    async_session: AsyncSession,
+    profile: HermesProfile,
+    session_id: str,
+) -> ChatSessionMemory | None:
+    result = await async_session.exec(
+        select(ChatSessionMemory).where(
+            ChatSessionMemory.profile == profile,
+            ChatSessionMemory.session_id == session_id,
+        )
+    )
+    return result.first()
+
+
+async def refresh_session_memory(
+    async_session: AsyncSession,
+    profile: HermesProfile,
+    session_id: str,
+    *,
+    recent_limit: int = LOCAL_MEMORY_RECENT_LIMIT,
+) -> None:
+    if not LOCAL_MEMORY_ENABLED or not _session_id_matches_profile(profile, session_id):
+        return
+
+    result = await async_session.exec(
+        select(ChatMessage)
+        .where(ChatMessage.session_id == session_id)
+        .order_by(ChatMessage.id)
+    )
+    messages = list(result.all())
+    older_messages = messages[:-recent_limit] if len(messages) > recent_limit else []
+    summary = build_local_memory_summary(older_messages)
+    last_message_id = older_messages[-1].id if older_messages else None
+    record = await _load_session_memory_record(async_session, profile, session_id)
+
+    if record is None:
+        if not summary:
+            return
+        record = ChatSessionMemory(
+            profile=profile,
+            session_id=session_id,
+            summary=summary,
+            last_message_id=last_message_id,
+        )
+        async_session.add(record)
+    else:
+        record.summary = summary
+        record.last_message_id = last_message_id
+        record.updated_at = datetime.utcnow()
+        async_session.add(record)
+    await async_session.commit()
+
+
+async def load_local_memory_context(
+    async_session: AsyncSession,
+    profile: HermesProfile,
+    session_id: str,
+) -> str | None:
+    if not LOCAL_MEMORY_ENABLED or not _session_id_matches_profile(profile, session_id):
+        return None
+    record = await _load_session_memory_record(async_session, profile, session_id)
+    return build_local_memory_context(record.summary if record else None)
+
+
+async def ensure_local_memory_context(
+    async_session: AsyncSession,
+    profile: HermesProfile,
+    session_id: str,
+) -> str | None:
+    await refresh_session_memory(async_session, profile, session_id)
+    return await load_local_memory_context(async_session, profile, session_id)
+
+
+async def save_message_in_background(
+    role: str,
+    content: str,
+    session_id: str,
+    *,
+    profile: HermesProfile | None = None,
+) -> None:
     async with AsyncSession(async_engine) as async_session:
         await save_message(async_session, role, content, session_id)
+        if role == "assistant" and profile:
+            await refresh_session_memory(async_session, profile, session_id)
 
 
 def _clean_context_value(value: Any) -> str:
@@ -992,6 +2123,1892 @@ def _analysis_completion_guard_input(message: str, artifacts: dict[str, str]) ->
     )
 
 
+def _is_general_assistant_request(message: str) -> bool:
+    """Detect product/meta prompts that mention financial terms as capability examples."""
+    text = re.sub(r"\s+", "", message or "")
+    if not text:
+        return False
+    lower = text.lower()
+    has_request = any(term in text for term in GENERAL_ASSISTANT_REQUEST_TERMS)
+    has_subject = any(term in lower for term in GENERAL_ASSISTANT_SUBJECT_TERMS)
+    return has_request and has_subject
+
+
+def _is_note_detail_query(message: str) -> bool:
+    text = re.sub(r"\s+", "", message or "")
+    if not text:
+        return False
+    if _is_general_assistant_request(text):
+        return False
+    if any(term in text for term in NOTE_DETAIL_EXCLUDE_TERMS):
+        return False
+    has_detail_intent = any(term in text for term in NOTE_DETAIL_QUERY_TERMS)
+    has_note_metric = any(term in text for term in FINANCIAL_NOTE_METRIC_TERMS)
+    if _is_statement_query(text) and not (has_detail_intent and has_note_metric):
+        return False
+    return has_detail_intent
+
+
+def _should_direct_answer_note_detail(message: str) -> bool:
+    text = re.sub(r"\s+", "", message or "")
+    if not _is_note_detail_query(text):
+        return False
+    if any(term in text for term in NOTE_DETAIL_ANALYSIS_TERMS):
+        return False
+    return any(term in text for term in NOTE_DETAIL_DIRECT_TERMS)
+
+
+def _is_financial_note_metric_query(message: str) -> bool:
+    text = re.sub(r"\s+", "", message or "")
+    if not text:
+        return False
+    if _is_general_assistant_request(text):
+        return False
+    if any(term in text for term in NOTE_DETAIL_EXCLUDE_TERMS):
+        return False
+    has_detail_intent = any(term in text for term in NOTE_DETAIL_QUERY_TERMS)
+    if _is_statement_query(text) and not has_detail_intent:
+        return False
+    return (
+        any(term in text for term in FINANCIAL_NOTE_METRIC_TERMS)
+        and any(term in text for term in FINANCIAL_EVIDENCE_ACTION_TERMS)
+    )
+
+
+def _should_inject_note_detail_context(message: str) -> bool:
+    return _is_note_detail_query(message) or _is_financial_note_metric_query(message)
+
+
+def _is_statement_query(message: str) -> bool:
+    text = re.sub(r"\s+", "", message or "")
+    if _is_general_assistant_request(text):
+        return False
+    return bool(text and any(term in text for term in STATEMENT_QUERY_TERMS))
+
+
+def _should_direct_answer_statement_query(message: str) -> bool:
+    text = re.sub(r"\s+", "", message or "")
+    if not _is_statement_query(text):
+        return False
+    if any(term in text for term in NOTE_DETAIL_ANALYSIS_TERMS):
+        return False
+    return any(term in text for term in STATEMENT_DIRECT_TERMS)
+
+
+def _context_company_hint(context: Any | None) -> str:
+    raw = _context_dict(context)
+    if not raw:
+        return ""
+    company = raw.get("company") or {}
+    values = [
+        company.get("name"),
+        company.get("code"),
+        company.get("dir"),
+        (raw.get("report") or {}).get("title"),
+        (raw.get("report") or {}).get("filename"),
+    ]
+    return " ".join(str(item) for item in values if item)
+
+
+def _normalize_financial_text(value: Any) -> str:
+    return re.sub(r"[\s（）()_\-：:、,，;；/]+", "", str(value or "").lower())
+
+
+def _load_local_citation_module() -> Any | None:
+    script_path = str(NOTE_DETAIL_SCRIPT_DIR)
+    if script_path not in sys.path:
+        sys.path.insert(0, script_path)
+    try:
+        return importlib.import_module("local_citations")
+    except Exception:
+        return None
+
+
+def _resolve_company_dir(message: str, context: Any | None = None) -> Path | None:
+    if _is_general_assistant_request(message):
+        return None
+    module = _load_local_citation_module()
+    finder = getattr(module, "find_company_dir_from_text", None) if module else None
+    if not callable(finder):
+        return None
+
+    company_hint = _context_company_hint(context)
+    candidates = [message]
+    if company_hint:
+        candidates.extend([company_hint, f"{message}\n{company_hint}"])
+    for candidate in candidates:
+        try:
+            company_dir = finder(candidate, WIKI_ROOT)
+        except Exception:
+            continue
+        if company_dir and Path(company_dir).exists():
+            return Path(company_dir)
+    return None
+
+
+def _report_text_blob(report: dict[str, Any]) -> str:
+    metadata = report.get("source_filename_metadata") if isinstance(report.get("source_filename_metadata"), dict) else {}
+    values = [
+        report.get("report_id"),
+        report.get("report_kind"),
+        report.get("source_filename"),
+        metadata.get("report_type"),
+        metadata.get("report_end"),
+    ]
+    return " ".join(str(item or "") for item in values).lower()
+
+
+def _report_is_annual(report: dict[str, Any]) -> bool:
+    text = _report_text_blob(report)
+    return "annual" in text or "年报" in text or "年度报告" in text or "2025-annual" in text
+
+
+def _report_is_quarterly(report: dict[str, Any]) -> bool:
+    text = _report_text_blob(report)
+    return any(term in text for term in ("quarter", "quarterly", "季报", "季度", "半年报", "半年度"))
+
+
+def _select_report_from_company_json(company: dict[str, Any], message: str | None = None) -> dict[str, Any]:
+    reports = [item for item in (company.get("reports") or []) if isinstance(item, dict)]
+    if not reports:
+        return {}
+
+    text = re.sub(r"\s+", "", message or "").lower()
+    wants_quarterly = any(term.lower() in text for term in REPORT_QUARTERLY_TERMS)
+    wants_annual = any(term.lower() in text for term in REPORT_ANNUAL_TERMS)
+
+    if wants_quarterly:
+        quarterly = next((item for item in reports if _report_is_quarterly(item)), None)
+        if quarterly:
+            return quarterly
+    if wants_annual or not wants_quarterly:
+        annual = next((item for item in reports if item.get("report_id") == "2025-annual"), None)
+        if annual:
+            return annual
+        annual = next((item for item in reports if _report_is_annual(item)), None)
+        if annual:
+            return annual
+
+    requested_report_id = company.get("primary_report_id")
+    report = next((item for item in reports if item.get("report_id") == requested_report_id), None)
+    return report or reports[0]
+
+
+def _primary_report_for_company(company_dir: Path, message: str | None = None) -> dict[str, Any]:
+    module = _load_local_citation_module()
+    primary = getattr(module, "primary_report", None) if module else None
+    if callable(primary):
+        try:
+            report = primary(company_dir, query_text=message)
+            if isinstance(report, dict):
+                return report
+        except TypeError:
+            try:
+                report = primary(company_dir)
+                if isinstance(report, dict) and not message:
+                    return report
+            except Exception:
+                pass
+        except Exception:
+            pass
+    company = _read_json_file(company_dir / "company.json") or {}
+    report = _select_report_from_company_json(company, message) if isinstance(company, dict) else {}
+    report_id = (
+        report.get("report_id")
+        or (company.get("primary_report_id") if isinstance(company, dict) else None)
+        or "2025-annual"
+    )
+    return {
+        "report_id": report_id,
+        "task_id": report.get("task_id") or company.get("task_id"),
+        "document_full": company_dir / (report.get("document_full") or f"reports/{report_id}/document_full.json"),
+    }
+
+
+def _existing_company_file(company_dir: Path, rel_candidates: list[str | None]) -> Path | None:
+    for rel in rel_candidates:
+        if not rel:
+            continue
+        path = company_dir / rel
+        if path.exists():
+            return path
+    return None
+
+
+def _company_artifact_paths(company_dir: Path, report_id: str) -> dict[str, Path]:
+    company = _read_json_file(company_dir / "company.json") or {}
+    metrics = company.get("metrics") if isinstance(company, dict) else {}
+    by_report = (metrics.get("by_report") or {}).get(report_id) if isinstance(metrics, dict) else {}
+    latest = metrics.get("latest") if isinstance(metrics, dict) else {}
+    evidence = company.get("evidence") if isinstance(company, dict) else {}
+
+    candidates: dict[str, list[str | None]] = {
+        "three_statements": [
+            by_report.get("three_statements") if isinstance(by_report, dict) else None,
+            f"metrics/reports/{report_id}/three_statements.json",
+            latest.get("three_statements") if isinstance(latest, dict) else None,
+            "metrics/latest/three_statements.json",
+            metrics.get("three_statements") if isinstance(metrics, dict) else None,
+            "metrics/three_statements.json",
+        ],
+        "key_metrics": [
+            by_report.get("key_metrics") if isinstance(by_report, dict) else None,
+            f"metrics/reports/{report_id}/key_metrics.json",
+            latest.get("key_metrics") if isinstance(latest, dict) else None,
+            "metrics/latest/key_metrics.json",
+            metrics.get("key_metrics") if isinstance(metrics, dict) else None,
+            "metrics/key_metrics.json",
+        ],
+        "validation": [
+            by_report.get("validation") if isinstance(by_report, dict) else None,
+            f"metrics/reports/{report_id}/validation.json",
+            latest.get("validation") if isinstance(latest, dict) else None,
+            "metrics/latest/validation.json",
+            metrics.get("validation") if isinstance(metrics, dict) else None,
+            "metrics/validation.json",
+        ],
+        "evidence_index": [
+            evidence.get("evidence_index") if isinstance(evidence, dict) else None,
+            "evidence/evidence_index.json",
+        ],
+        "pdf_refs": [
+            evidence.get("pdf_refs") if isinstance(evidence, dict) else None,
+            "evidence/pdf_refs.json",
+        ],
+        "report_md": [f"reports/{report_id}/report.md"],
+        "report_json": [f"reports/{report_id}/report.json"],
+        "document_full": [f"reports/{report_id}/document_full.json"],
+        "retrieval_index": ["semantic/retrieval_index.json"],
+        "document_links": ["semantic/document_links.json"],
+        "note_links": ["semantic/note_links.json"],
+    }
+    return {
+        key: path
+        for key, rels in candidates.items()
+        if (path := _existing_company_file(company_dir, rels))
+    }
+
+
+def _report_relpath(path: Path, company_dir: Path) -> str:
+    try:
+        return str(path.relative_to(company_dir))
+    except ValueError:
+        return str(path)
+
+
+def _safe_int(value: Any) -> int | None:
+    try:
+        if value in (None, ""):
+            return None
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _nearest_report_pdf_page(lines: list[str], line_number: int | None) -> int | None:
+    if not line_number:
+        return None
+    index = max(0, min(len(lines), line_number) - 1)
+    for line in reversed(lines[: index + 1]):
+        match = re.search(r"\[PDF_PAGE:\s*(\d+)\]", line)
+        if match:
+            return int(match.group(1))
+    return None
+
+
+def _html_to_text(value: str) -> str:
+    text = re.sub(r"<\s*/\s*(?:td|th)\s*>", " | ", value or "", flags=re.IGNORECASE)
+    text = re.sub(r"<\s*/\s*tr\s*>", "\n", text, flags=re.IGNORECASE)
+    text = re.sub(r"<[^>]+>", " ", text)
+    return html.unescape(re.sub(r"[ \t]+", " ", text)).strip()
+
+
+def _normalize_search_text(value: Any) -> str:
+    return re.sub(r"[\s（）()_\-：:、,，;；/]+", "", str(value or "").lower())
+
+
+def _remove_company_aliases(text: str, company_dir: Path) -> str:
+    company = _read_json_file(company_dir / "company.json") or {}
+    aliases = [
+        company_dir.name,
+        company.get("company_id") if isinstance(company, dict) else None,
+        company.get("stock_code") if isinstance(company, dict) else None,
+        company.get("company_short_name") if isinstance(company, dict) else None,
+        company.get("company_full_name") if isinstance(company, dict) else None,
+        *((company.get("aliases") or []) if isinstance(company, dict) else []),
+    ]
+    output = str(text or "")
+    for alias in sorted({str(item) for item in aliases if item}, key=len, reverse=True):
+        output = output.replace(alias, " ")
+    return output
+
+
+def _fallback_search_terms(message: str, company_dir: Path) -> list[str]:
+    text = _remove_company_aliases(message, company_dir)
+    for pattern in (r"20\d{2}\s*年(?:度)?(?:年报|年度报告|报告)?", r"[?？!！。.,，;；:：]"):
+        text = re.sub(pattern, " ", text)
+    noise_terms = (
+        "请问",
+        "请",
+        "查询一下",
+        "查一下",
+        "了解一下",
+        "分析一下",
+        "看一下",
+        "一下",
+        "查询",
+        "看看",
+        "帮我",
+        "给我",
+        "列出",
+        "展示",
+        "显示",
+        "打开",
+        "是什么",
+        "有哪些",
+        "多少",
+        "如何",
+        "怎么",
+        "是否",
+        "有没有",
+        "对应",
+        "数据",
+        "表格",
+        "来源",
+        "溯源",
+        "情况",
+        "内容",
+        "报告",
+        "年报",
+        "年度报告",
+        "中的",
+        "里面的",
+        "里的",
+        "关于",
+        "以及",
+        "和",
+        "及",
+        "的",
+        "吗",
+        "呢",
+    )
+    for term in noise_terms:
+        text = text.replace(term, " ")
+
+    terms: list[str] = []
+    normalized_message = _normalize_search_text(message)
+    for term in REPORT_FULLTEXT_FALLBACK_TERMS:
+        if _normalize_search_text(term) in normalized_message:
+            terms.append(str(term))
+    for token in re.findall(r"[\u4e00-\u9fffA-Za-z0-9%\.]{2,24}", text):
+        if len(token) >= 2 and not re.fullmatch(r"20\d{2}", token):
+            terms.append(token)
+    terms = [term.strip() for term in terms if term and term.strip()]
+    return sorted(dict.fromkeys(terms), key=len, reverse=True)[:8]
+
+
+def _line_match_score(line: str, terms: list[str]) -> int:
+    normalized_line = _normalize_search_text(line)
+    score = 0
+    for term in terms:
+        normalized_term = _normalize_search_text(term)
+        if not normalized_term:
+            continue
+        if normalized_term in normalized_line:
+            score += 20 + min(len(normalized_term), 20)
+    if "<table" in line.lower():
+        score += 8
+    if re.search(r"\d", line):
+        score += 3
+    return score
+
+
+def _snippet_window(lines: list[str], line_number: int, *, radius: int = 2) -> str:
+    start = max(1, line_number - radius)
+    end = min(len(lines), line_number + radius)
+    snippet = "\n".join(lines[start - 1:end])
+    snippet = _html_to_text(snippet)
+    if len(snippet) > REPORT_FULLTEXT_SNIPPET_CHARS:
+        snippet = snippet[:REPORT_FULLTEXT_SNIPPET_CHARS].rstrip() + "..."
+    return snippet
+
+
+def _table_meta_by_line(company_dir: Path, report_id: str) -> list[dict[str, Any]]:
+    report_json = _read_json_file(company_dir / "reports" / report_id / "report.json") or {}
+    tables = report_json.get("tables") if isinstance(report_json, dict) else []
+    if isinstance(tables, list) and tables:
+        return [table for table in tables if isinstance(table, dict)]
+    document_full = _read_json_file(company_dir / "reports" / report_id / "document_full.json") or {}
+    enhanced = document_full.get("content_list_enhanced") if isinstance(document_full, dict) else {}
+    tables = enhanced.get("tables") if isinstance(enhanced, dict) else []
+    return [table for table in tables if isinstance(table, dict)] if isinstance(tables, list) else []
+
+
+def _nearest_table_meta(tables: list[dict[str, Any]], line_number: int | None, *, max_distance: int = 3) -> dict[str, Any] | None:
+    if not line_number:
+        return None
+    candidates: list[tuple[int, dict[str, Any]]] = []
+    for table in tables:
+        line = _safe_int(table.get("line") or table.get("md_line") or table.get("markdown_line"))
+        if line is None:
+            continue
+        distance = abs(line - line_number)
+        if distance <= max_distance:
+            candidates.append((distance, table))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (item[0], _safe_int(item[1].get("table_index")) or 10**9))
+    return candidates[0][1]
+
+
+def _document_full_text_items(document_full: dict[str, Any], terms: list[str]) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    content_list = document_full.get("content_list") if isinstance(document_full, dict) else []
+    if isinstance(content_list, list):
+        for index, item in enumerate(content_list):
+            if not isinstance(item, dict):
+                continue
+            text = str(item.get("text") or "").strip()
+            if not text:
+                continue
+            score = _line_match_score(text, terms)
+            if score <= 0:
+                continue
+            page_idx = _safe_int(item.get("page_idx"))
+            items.append(
+                {
+                    "score": score,
+                    "order": index,
+                    "text": text[:REPORT_FULLTEXT_SNIPPET_CHARS],
+                    "pdf_page": page_idx + 1 if page_idx is not None else None,
+                    "type": item.get("type"),
+                }
+            )
+
+    enhanced = document_full.get("content_list_enhanced") if isinstance(document_full, dict) else {}
+    tables = enhanced.get("tables") if isinstance(enhanced, dict) else []
+    if isinstance(tables, list):
+        for index, table in enumerate(tables):
+            if not isinstance(table, dict):
+                continue
+            text = " ".join(str(table.get(key) or "") for key in ("heading", "preview", "unit"))
+            score = _line_match_score(text, terms)
+            if score <= 0:
+                continue
+            items.append(
+                {
+                    "score": score + 8,
+                    "order": 100000 + index,
+                    "text": text[:REPORT_FULLTEXT_SNIPPET_CHARS],
+                    "pdf_page": table.get("pdf_page_number") or table.get("pdf_page"),
+                    "table_index": table.get("table_index"),
+                    "md_line": table.get("line") or table.get("md_line") or table.get("markdown_line"),
+                    "type": "table",
+                }
+            )
+    return items
+
+
+def _should_consider_wiki_fulltext_fallback(message: str, context: Any | None = None) -> bool:
+    text = re.sub(r"\s+", "", message or "")
+    if not text or _is_general_assistant_request(text):
+        return False
+    if _resolve_company_dir(message, context) is None:
+        return False
+    if any(term.lower() in text.lower() for term in REPORT_FULLTEXT_FALLBACK_TERMS):
+        return True
+    company = _context_company(context)
+    return bool(company and any(term in text for term in ("多少", "数据", "情况", "如何", "怎么样", "说明", "披露")))
+
+
+def _wiki_fulltext_fallback_result(message: str, context: Any | None = None) -> dict[str, Any] | None:
+    if not _should_consider_wiki_fulltext_fallback(message, context):
+        return None
+    company_dir = _resolve_company_dir(message, context)
+    if not company_dir:
+        return None
+    report = _primary_report_for_company(company_dir, message)
+    report_id = str(report.get("report_id") or "2025-annual")
+    report_md = company_dir / "reports" / report_id / "report.md"
+    document_full_path = company_dir / "reports" / report_id / "document_full.json"
+    if not report_md.is_file() and not document_full_path.is_file():
+        return None
+
+    terms = _fallback_search_terms(message, company_dir)
+    if not terms:
+        return None
+
+    company = _read_json_file(company_dir / "company.json") or {}
+    rows: list[dict[str, Any]] = []
+    tables = _table_meta_by_line(company_dir, report_id)
+    lines: list[str] = []
+    if report_md.is_file():
+        try:
+            lines = report_md.read_text(encoding="utf-8", errors="ignore").splitlines()
+        except Exception:
+            lines = []
+    if lines:
+        scored_lines = [
+            (_line_match_score(line, terms), index, line)
+            for index, line in enumerate(lines, start=1)
+        ]
+        scored_lines = [(score, index, line) for score, index, line in scored_lines if score > 0]
+        scored_lines.sort(key=lambda item: (-item[0], item[1]))
+        seen_lines: set[int] = set()
+        for score, line_number, _line in scored_lines[: REPORT_FULLTEXT_MAX_SNIPPETS * 2]:
+            if any(abs(line_number - seen) <= 1 for seen in seen_lines):
+                continue
+            seen_lines.add(line_number)
+            table = _nearest_table_meta(tables, line_number)
+            pdf_page = (
+                (table.get("pdf_page_number") or table.get("pdf_page")) if table else None
+            ) or _nearest_report_pdf_page(lines, line_number)
+            table_index = table.get("table_index") if table else None
+            rows.append(
+                {
+                    "source_type": "wiki_report_fulltext",
+                    "file": f"reports/{report_id}/report.md",
+                    "score": score,
+                    "snippet": _snippet_window(lines, line_number, radius=2),
+                    "task_id": report.get("task_id"),
+                    "pdf_page": pdf_page,
+                    "table_index": table_index,
+                    "md_line": line_number,
+                }
+            )
+            if len(rows) >= REPORT_FULLTEXT_MAX_SNIPPETS:
+                break
+
+    if len(rows) < REPORT_FULLTEXT_MAX_SNIPPETS and document_full_path.is_file():
+        document_full = _read_json_file(document_full_path) or {}
+        if isinstance(document_full, dict):
+            existing_keys = {(row.get("pdf_page"), row.get("table_index"), row.get("md_line"), row.get("snippet")) for row in rows}
+            items = _document_full_text_items(document_full, terms)
+            items.sort(key=lambda item: (-int(item.get("score") or 0), int(item.get("order") or 0)))
+            for item in items:
+                key = (item.get("pdf_page"), item.get("table_index"), item.get("md_line"), item.get("text"))
+                if key in existing_keys:
+                    continue
+                rows.append(
+                    {
+                        "source_type": "wiki_document_full",
+                        "file": f"reports/{report_id}/document_full.json",
+                        "score": item.get("score"),
+                        "snippet": str(item.get("text") or "")[:REPORT_FULLTEXT_SNIPPET_CHARS],
+                        "task_id": report.get("task_id"),
+                        "pdf_page": item.get("pdf_page"),
+                        "table_index": item.get("table_index"),
+                        "md_line": item.get("md_line"),
+                        "content_type": item.get("type"),
+                    }
+                )
+                existing_keys.add(key)
+                if len(rows) >= REPORT_FULLTEXT_MAX_SNIPPETS:
+                    break
+
+    if not rows:
+        return None
+
+    return {
+        "company_dir": company_dir,
+        "company_id": company_dir.name,
+        "company_name": company.get("company_short_name") or company.get("company_full_name") or company_dir.name,
+        "stock_code": company.get("stock_code") or company_dir.name.split("-", 1)[0],
+        "report_id": report_id,
+        "task_id": report.get("task_id"),
+        "report_md": report_md,
+        "document_full": document_full_path,
+        "terms": terms,
+        "rows": rows,
+    }
+
+
+def _render_wiki_fulltext_fallback_context(result: dict[str, Any]) -> str:
+    rows = result.get("rows") or []
+    lines = [
+        "以下是后端在结构化 Wiki metrics/evidence/semantic 未命中或命中不足时，从完整年报 Markdown 和完整解析 JSON 确定性检索出的全文兜底证据。",
+        "输出要求：",
+        "- 优先基于这些原文片段回答；不得再说“未找到/无法回答”，除非下方片段确实无关。",
+        "- `reports/<report_id>/report.md` 是完整报告正文；`reports/<report_id>/document_full.json` 是完整解析容器。不要使用 `graph/report.md`，不要把 `report.json` 当 full json。",
+        "- 必须在 `## 引用来源` 保留 `source_type/file/task_id/pdf_page/table_index/md_line`；字段为空时写 `未返回`。",
+        f"- 公司: {result.get('company_name')} / 代码 {result.get('stock_code')} / company_id={result.get('company_id')}",
+        f"- 报告: report_id={result.get('report_id')} / task_id={result.get('task_id') or '未返回'}",
+        f"- 完整 Markdown: {result.get('report_md')}",
+        f"- 完整 full JSON: {result.get('document_full')}",
+        f"- 检索词: {', '.join(result.get('terms') or [])}",
+        "",
+        "## 全文兜底证据",
+    ]
+    for index, row in enumerate(rows, start=1):
+        lines.extend(
+            [
+                "",
+                f"### F{index}. {row.get('source_type')} / score={row.get('score')}",
+                f"- file={row.get('file')}",
+                f"- task_id={row.get('task_id') or '未返回'}, pdf_page={row.get('pdf_page') or '未返回'}, table_index={row.get('table_index') if row.get('table_index') not in (None, '') else '未返回'}, md_line={row.get('md_line') or '未返回'}",
+                "```text",
+                str(row.get("snippet") or "").strip(),
+                "```",
+            ]
+        )
+    lines.extend(["", "## 全文兜底引用"])
+    for index, row in enumerate(rows, start=1):
+        task_id = row.get("task_id")
+        pdf_page = row.get("pdf_page")
+        table_index = row.get("table_index")
+        links = []
+        pdf_url = _evidence_url(task_id, pdf_page, table_index, "pdf")
+        page_url = _evidence_url(task_id, pdf_page, table_index, "page")
+        table_url = _evidence_url(task_id, pdf_page, table_index, "table")
+        if pdf_url:
+            links.append(f"[打开PDF页]({pdf_url})")
+        if page_url:
+            links.append(f"[查看页来源]({page_url})")
+        if table_url:
+            links.append(f"[查看表格]({table_url})")
+        lines.append(
+            f"[F{index}] source_type={row.get('source_type')}, file={row.get('file')}, "
+            f"metric={','.join(result.get('terms') or []) or '全文检索'}, period={result.get('report_id')}, "
+            f"task_id={task_id or '未返回'}, pdf_page={pdf_page or '未返回'}, "
+            f"table_index={table_index if table_index not in (None, '') else '未返回'}, "
+            f"md_line={row.get('md_line') or '未返回'}"
+            + (("，" + "，".join(links)) if links else "")
+        )
+    return "\n".join(lines)
+
+
+def build_wiki_fulltext_fallback_context(message: str, context: Any | None = None) -> str | None:
+    result = _wiki_fulltext_fallback_result(message, context)
+    if not result:
+        return None
+    return _render_wiki_fulltext_fallback_context(result)
+
+
+def build_company_wiki_scope_context(message: str, context: Any | None = None) -> str | None:
+    """Pin a single-company question to the resolved local Wiki workset."""
+    company_dir = _resolve_company_dir(message, context)
+    if not company_dir:
+        return None
+    company = _read_json_file(company_dir / "company.json") or {}
+    report = _primary_report_for_company(company_dir, message)
+    report_id = str(report.get("report_id") or "2025-annual")
+    paths = _company_artifact_paths(company_dir, report_id)
+
+    company_name = (
+        company.get("company_short_name")
+        or company.get("company_full_name")
+        or (company_dir.name.split("-", 1)[1] if "-" in company_dir.name else company_dir.name)
+    )
+    stock_code = company.get("stock_code") or company_dir.name.split("-", 1)[0]
+    lines = [
+        "以下是后端已确定的单家公司 Wiki 工作集。回答本题时必须以此为公司边界；除非用户在本轮明确指定其他公司，不得沿用会话历史中的其他公司、备份 wiki 或 profile 目录。",
+        f"- Wiki 根目录: {WIKI_ROOT}",
+        f"- 公司: {company_name} / 代码 {stock_code} / company_id={company_dir.name}",
+        f"- 公司目录: {company_dir}",
+        f"- 主报告: report_id={report_id}, task_id={report.get('task_id') or '未返回'}",
+        "- 数据优先级: 三大表 `three_statements.json` > 核心指标 `key_metrics.json` > `evidence/evidence_index.json` / semantic > 完整 `reports/<report_id>/report.md` > 完整 `reports/<report_id>/document_full.json` > PostgreSQL fallback。",
+        "- 工作流约束: 先基于三大表确认金额、期间和表格来源，再用附注/semantic 解释构成或原因；不得用附注表替代三大表主表口径。",
+        "- 兜底约束: 不得读取 `graph/report.md` 作为完整报告；不得把 `reports/<report_id>/report.json` 当作 full json。完整解析容器固定为 `document_full.json`。",
+    ]
+    if company.get("industry"):
+        lines.append(f"- 行业: {_clean_context_value(company['industry'])}")
+    for label, key in (
+        ("三大表", "three_statements"),
+        ("核心指标", "key_metrics"),
+        ("校验结果", "validation"),
+        ("证据索引", "evidence_index"),
+        ("PDF页码映射", "pdf_refs"),
+        ("年报Markdown", "report_md"),
+        ("完整full JSON", "document_full"),
+        ("年报JSON", "report_json"),
+        ("语义检索索引", "retrieval_index"),
+        ("附注跳转", "document_links"),
+        ("附注表索引", "note_links"),
+    ):
+        path = paths.get(key)
+        if path:
+            lines.append(f"- {label}: {path}")
+    return "\n".join(lines)
+
+
+def _iter_metric_records(obj: Any) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    if isinstance(obj, dict):
+        if any(key in obj for key in ("metric_name", "metric_key", "canonical_name", "item_name", "statement_type", "source")):
+            records.append(obj)
+        for value in obj.values():
+            records.extend(_iter_metric_records(value))
+    elif isinstance(obj, list):
+        for item in obj:
+            records.extend(_iter_metric_records(item))
+    return records
+
+
+def _period_sort_key(value: Any) -> tuple[int, str]:
+    text = str(value or "")
+    years = re.findall(r"20\d{2}", text)
+    year = int(years[0]) if years else 0
+    return (year, text)
+
+
+def _record_source(record: dict[str, Any]) -> dict[str, Any]:
+    source = record.get("source")
+    return source if isinstance(source, dict) else {}
+
+
+def _record_source_value(record: dict[str, Any], key: str) -> Any:
+    source = _record_source(record)
+    return record.get(key) if record.get(key) not in (None, "") else source.get(key)
+
+
+def _statement_record_rank(record: dict[str, Any], statement_type: str) -> tuple[int, int, str]:
+    metric_key = str(record.get("metric_key") or record.get("canonical_name") or "")
+    name = str(record.get("metric_name") or record.get("name") or record.get("item_name") or "")
+    key_order = THREE_STATEMENT_CORE_KEYS.get(statement_type, ())
+    if metric_key in key_order:
+        return (0, key_order.index(metric_key), name)
+    if metric_key:
+        return (9, 999, name)
+    normalized_name = _normalize_financial_text(name)
+    for index, term in enumerate(THREE_STATEMENT_CORE_NAME_TERMS.get(statement_type, ())):
+        if _normalize_financial_text(term) in normalized_name:
+            return (1, index, name)
+    return (9, 999, name)
+
+
+def _is_core_statement_record(record: dict[str, Any], statement_type: str) -> bool:
+    return _statement_record_rank(record, statement_type)[0] < 9
+
+
+def _latest_records_by_statement(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    output: list[dict[str, Any]] = []
+    for statement_type in ("income_statement", "cash_flow_statement", "balance_sheet"):
+        statement_records = [
+            record
+            for record in records
+            if record.get("statement_type") == statement_type and _is_core_statement_record(record, statement_type)
+        ]
+        if not statement_records:
+            continue
+        latest_period = max(
+            (str(record.get("period") or _record_source(record).get("period") or "") for record in statement_records),
+            key=_period_sort_key,
+        )
+        latest_records = [
+            record
+            for record in statement_records
+            if str(record.get("period") or _record_source(record).get("period") or "") == latest_period
+        ]
+        latest_records.sort(key=lambda record: _statement_record_rank(record, statement_type))
+        output.extend(latest_records)
+    return output
+
+
+def _evidence_url(task_id: Any, pdf_page: Any, table_index: Any, kind: str) -> str | None:
+    if not task_id:
+        return None
+    module = _load_note_detail_module()
+    public_api_url = getattr(module, "public_api_url", None) if module else None
+    if kind == "pdf" and pdf_page:
+        path = f"/api/pdf_page/{task_id}/{pdf_page}?format=html"
+    elif kind == "page" and pdf_page:
+        path = f"/api/source/{task_id}/page/{pdf_page}?format=html"
+    elif kind == "table" and table_index not in (None, ""):
+        path = f"/api/source/{task_id}/table/{table_index}?format=html"
+    else:
+        return None
+    if callable(public_api_url):
+        try:
+            return public_api_url(path)
+        except Exception:
+            pass
+    origin = os.environ.get("FINSIGHT_PUBLIC_ORIGIN", "https://arthurmao.synology.me:8276").rstrip("/")
+    return f"{origin}{path}"
+
+
+def _statement_record_to_row(record: dict[str, Any], report_id: str, metrics_file: Path, company_dir: Path) -> dict[str, Any]:
+    source = _record_source(record)
+    task_id = record.get("task_id") or source.get("task_id")
+    pdf_page = record.get("pdf_page") or source.get("pdf_page") or source.get("pdf_page_number")
+    table_index = record.get("table_index") if record.get("table_index") not in (None, "") else source.get("table_index")
+    md_line = (
+        record.get("md_line")
+        or record.get("line")
+        or source.get("md_line")
+        or source.get("line")
+    )
+    return {
+        "statement_type": record.get("statement_type"),
+        "statement_label": THREE_STATEMENT_LABELS.get(str(record.get("statement_type") or ""), str(record.get("statement_type") or "")),
+        "metric_key": record.get("metric_key") or record.get("canonical_name"),
+        "metric_name": record.get("metric_name") or record.get("name") or record.get("item_name") or record.get("metric_key"),
+        "period": record.get("period") or source.get("period"),
+        "raw_value": record.get("raw_value") or record.get("value") or record.get("normalized_value"),
+        "unit": record.get("unit_hint") or record.get("raw_unit") or record.get("unit"),
+        "normalized_value": record.get("normalized_value"),
+        "report_id": report_id,
+        "source_type": "wiki_metrics",
+        "file": str(metrics_file.relative_to(company_dir)) if metrics_file.is_relative_to(company_dir) else str(metrics_file),
+        "task_id": task_id,
+        "pdf_page": pdf_page,
+        "table_index": table_index,
+        "md_line": md_line,
+        "open_pdf_page_url": _evidence_url(task_id, pdf_page, table_index, "pdf"),
+        "open_source_page_url": _evidence_url(task_id, pdf_page, table_index, "page"),
+        "open_source_table_url": _evidence_url(task_id, pdf_page, table_index, "table"),
+    }
+
+
+def _question_needs_three_statement_context(message: str, context: Any | None = None) -> bool:
+    text = re.sub(r"\s+", "", message or "")
+    if not text or _is_general_assistant_request(text):
+        return False
+    if _resolve_company_dir(message, context) is None:
+        return False
+    if _should_inject_note_detail_context(message) or _is_human_capital_query(message):
+        return False
+    if _is_statement_query(message):
+        return True
+    if any(term.lower() in text.lower() for term in CORE_KEY_METRIC_TERMS):
+        return True
+    return any(term in text for term in ("财务", "业绩", "表现", "怎么样", "如何", "核心数据", "主要数据", "基本面", "经营情况"))
+
+
+def _three_statement_core_result(message: str, context: Any | None = None) -> dict[str, Any] | None:
+    if not _question_needs_three_statement_context(message, context):
+        return None
+    company_dir = _resolve_company_dir(message, context)
+    if not company_dir:
+        return None
+    report = _primary_report_for_company(company_dir, message)
+    report_id = str(report.get("report_id") or "2025-annual")
+    metrics_file = _company_artifact_paths(company_dir, report_id).get("three_statements")
+    if not metrics_file:
+        return None
+    payload = _read_json_file(metrics_file)
+    if not isinstance(payload, dict):
+        return None
+    records = _latest_records_by_statement(_iter_metric_records(payload.get("data") or payload))
+    if not records:
+        return None
+    company = _read_json_file(company_dir / "company.json") or {}
+    return {
+        "company_dir": company_dir,
+        "company_id": company_dir.name,
+        "company_name": company.get("company_short_name") or company.get("company_full_name") or company_dir.name,
+        "stock_code": company.get("stock_code") or company_dir.name.split("-", 1)[0],
+        "report_id": report_id,
+        "task_id": report.get("task_id"),
+        "metrics_file": metrics_file,
+        "unit": payload.get("unit"),
+        "rows": [
+            _statement_record_to_row(record, report_id, metrics_file, company_dir)
+            for record in records
+        ],
+    }
+
+
+def _format_statement_value(row: dict[str, Any]) -> str:
+    value = row.get("raw_value")
+    unit = row.get("unit") or ""
+    if value in (None, ""):
+        value = row.get("normalized_value")
+    return f"{value} {unit}".strip()
+
+
+def _render_three_statement_context(result: dict[str, Any]) -> str:
+    rows = result.get("rows") or []
+    lines = [
+        "以下是后端从本地 Wiki 三大表 `three_statements.json` 提取的核心数据底稿。模型可以润色、概括和解释数据本质，但不得改写任何 `raw_value`、期间、单位、公司、report_id、task_id、pdf_page、table_index、md_line 或来源路径。",
+        "输出要求：",
+        "- 回答先讲三大表透视出的经营本质，例如增长、盈利、现金流含金量、资产负债结构；再给关键数据表格。",
+        "- 所有关键数字必须来自下方底稿；如果要换算成亿元/百分比，只能作为补充表述，并同时保留下方原始披露值。",
+        "- `## 引用来源` 必须保留每张相关表的 `source_type/file/task_id/pdf_page/table_index/md_line` 和可打开链接。",
+        f"- 公司: {result.get('company_name')} / 代码 {result.get('stock_code')} / report_id={result.get('report_id')} / 默认单位={result.get('unit') or '未返回'}",
+        "",
+        "## 三大表核心底稿",
+    ]
+    for statement_type in ("income_statement", "cash_flow_statement", "balance_sheet"):
+        statement_rows = [row for row in rows if row.get("statement_type") == statement_type]
+        if not statement_rows:
+            continue
+        lines.extend([
+            "",
+            f"### {THREE_STATEMENT_LABELS.get(statement_type, statement_type)}",
+            "| 科目 | 期间 | 原始披露值 | 单位 | pdf_page | table_index | md_line |",
+            "| --- | --- | ---: | --- | ---: | ---: | ---: |",
+        ])
+        for row in statement_rows:
+            lines.append(
+                f"| {row.get('metric_name') or row.get('metric_key')} | {row.get('period') or '未返回'} | "
+                f"{row.get('raw_value') if row.get('raw_value') not in (None, '') else row.get('normalized_value')} | "
+                f"{row.get('unit') or '未返回'} | {row.get('pdf_page') or '未返回'} | "
+                f"{row.get('table_index') if row.get('table_index') not in (None, '') else '未返回'} | "
+                f"{row.get('md_line') or '未返回'} |"
+            )
+    lines.extend(["", "## 底稿引用"])
+    seen_sources: set[tuple[Any, Any, Any, Any, str]] = set()
+    source_index = 1
+    for row in rows:
+        key = (
+            row.get("task_id"),
+            row.get("pdf_page"),
+            row.get("table_index"),
+            row.get("md_line"),
+            row.get("file"),
+        )
+        if key in seen_sources:
+            continue
+        seen_sources.add(key)
+        links = []
+        if row.get("open_pdf_page_url"):
+            links.append(f"[打开PDF页]({row['open_pdf_page_url']})")
+        if row.get("open_source_page_url"):
+            links.append(f"[查看页来源]({row['open_source_page_url']})")
+        if row.get("open_source_table_url"):
+            links.append(f"[查看表格]({row['open_source_table_url']})")
+        lines.append(
+            f"[S{source_index}] source_type=wiki_metrics, file={row.get('file')}, "
+            f"metric={row.get('statement_label')}, period={row.get('report_id')}, "
+            f"task_id={row.get('task_id') or '未返回'}, pdf_page={row.get('pdf_page') or '未返回'}, "
+            f"table_index={row.get('table_index') if row.get('table_index') not in (None, '') else '未返回'}, "
+            f"md_line={row.get('md_line') or '未返回'}"
+            + (("，" + "，".join(links)) if links else "")
+        )
+        source_index += 1
+    return "\n".join(lines)
+
+
+def build_three_statement_core_context(message: str, context: Any | None = None) -> str | None:
+    result = _three_statement_core_result(message, context)
+    if not result:
+        return None
+    return _render_three_statement_context(result)
+
+
+def _load_note_detail_module() -> Any | None:
+    script_path = str(NOTE_DETAIL_SCRIPT_DIR)
+    if script_path not in sys.path:
+        sys.path.insert(0, script_path)
+    try:
+        return importlib.import_module("note_detail_lookup")
+    except Exception:
+        return None
+
+
+def _load_note_detail_tools() -> tuple[Callable[..., dict[str, Any]] | None, Callable[..., str] | None]:
+    module = _load_note_detail_module()
+    if module is None:
+        return None, None
+    resolver = getattr(module, "resolve_note_detail_tables", None)
+    renderer = getattr(module, "render_markdown", None)
+    if not callable(resolver) or not callable(renderer):
+        return None, None
+    return resolver, renderer
+
+
+def _load_statement_metric_tools() -> tuple[Callable[..., dict[str, Any]] | None, Callable[..., str] | None]:
+    script_path = str(NOTE_DETAIL_SCRIPT_DIR)
+    if script_path not in sys.path:
+        sys.path.insert(0, script_path)
+    try:
+        module = importlib.import_module("statement_metric_lookup")
+    except Exception:
+        return None, None
+    resolver = getattr(module, "resolve_statement_metrics", None)
+    renderer = getattr(module, "render_markdown", None)
+    if not callable(resolver) or not callable(renderer):
+        return None, None
+    return resolver, renderer
+
+
+def _is_human_capital_query(message: str) -> bool:
+    text = re.sub(r"\s+", "", message or "")
+    if not text or _is_general_assistant_request(text):
+        return False
+    return any(term in text for term in HUMAN_CAPITAL_QUERY_TERMS)
+
+
+def _human_capital_table_score(table: dict[str, Any]) -> int:
+    text = " ".join(str(table.get(key) or "") for key in ("heading", "preview", "unit"))
+    score = 0
+    for term in HUMAN_CAPITAL_TABLE_TERMS:
+        if term in text:
+            score += 20
+    if "母公司在职员工的数量" in text and "专业构成" in text and "教育程度" in text:
+        score += 100
+    return score
+
+
+def _nearest_pdf_page_for_md_line(report_md: Path, md_line: int) -> int | None:
+    try:
+        lines = report_md.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except Exception:
+        return None
+    for line in reversed(lines[:max(0, min(len(lines), md_line))]):
+        match = re.search(r"\[PDF_PAGE:\s*(\d+)\]", line)
+        if match:
+            return int(match.group(1))
+    return None
+
+
+def _human_capital_table_meta(company_dir: Path, report_id: str) -> dict[str, Any] | None:
+    report_json = _read_json_file(company_dir / "reports" / report_id / "report.json")
+    tables = report_json.get("tables") if isinstance(report_json, dict) else None
+    if isinstance(tables, list):
+        scored = [
+            (_human_capital_table_score(table), table)
+            for table in tables
+            if isinstance(table, dict)
+        ]
+        scored = [(score, table) for score, table in scored if score > 0]
+        if scored:
+            scored.sort(
+                key=lambda item: (
+                    -item[0],
+                    int(item[1].get("table_index") or 10**9),
+                    int(item[1].get("line") or 10**9),
+                )
+            )
+            return scored[0][1]
+
+    report_md = company_dir / "reports" / report_id / "report.md"
+    try:
+        lines = report_md.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except Exception:
+        return None
+    for index, line in enumerate(lines, start=1):
+        if "母公司在职员工的数量" in line and "<table" in line:
+            return {
+                "line": index,
+                "pdf_page_number": _nearest_pdf_page_for_md_line(report_md, index),
+                "table_index": None,
+                "heading": "员工情况",
+            }
+    return None
+
+
+def _parse_count(value: Any) -> int | None:
+    text = str(value or "").replace(",", "").replace("人", "").strip()
+    if not text or not re.fullmatch(r"-?\d+", text):
+        return None
+    return int(text)
+
+
+def _ratio_text(count_text: Any, total: int | None) -> str:
+    count = _parse_count(count_text)
+    if count is None or not total:
+        return ""
+    return f"{count / total * 100:.2f}%"
+
+
+def _split_human_capital_rows(rows: list[list[str]]) -> dict[str, list[tuple[str, str]]]:
+    sections: dict[str, list[tuple[str, str]]] = {
+        "scale": [],
+        "profession": [],
+        "education": [],
+    }
+    section = "scale"
+    for row in rows:
+        if len(row) < 2:
+            continue
+        label = str(row[0] or "").strip()
+        value = str(row[1] or "").strip()
+        if not label:
+            continue
+        if label == "专业构成":
+            section = "profession"
+            continue
+        if label == "教育程度":
+            section = "education"
+            continue
+        if label in {"专业构成类别", "教育程度类别"}:
+            continue
+        sections[section].append((label, value))
+    return sections
+
+
+def _human_capital_result(message: str, context: Any | None = None) -> dict[str, Any] | None:
+    if not _is_human_capital_query(message):
+        return None
+    module = _load_note_detail_module()
+    if module is None:
+        return None
+    finder = getattr(module, "find_company_dir_from_text", None)
+    primary = getattr(module, "primary_report", None)
+    extract = getattr(module, "extract_table_html", None)
+    parser = getattr(module, "parse_html_table", None)
+    api_url = getattr(module, "public_api_url", None)
+    if not all(callable(item) for item in (finder, primary, extract, parser, api_url)):
+        return None
+
+    company_hint = _context_company_hint(context)
+    company_text_candidates = [message]
+    if company_hint:
+        company_text_candidates.append(company_hint)
+        company_text_candidates.append(f"{message}\n{company_hint}")
+
+    for company_text in company_text_candidates:
+        company_dir = finder(company_text, WIKI_ROOT)
+        if not company_dir:
+            continue
+        report = primary(company_dir)
+        report_id = report.get("report_id") or "2025-annual"
+        meta = _human_capital_table_meta(company_dir, report_id)
+        if not meta:
+            continue
+        md_line = int(meta.get("line") or meta.get("md_line") or 0)
+        if md_line <= 0:
+            continue
+        report_md = company_dir / "reports" / report_id / "report.md"
+        html = extract(report_md, md_line)
+        parsed = parser(html or "")
+        rows = parsed.get("rows") if isinstance(parsed, dict) else None
+        if not rows:
+            continue
+        sections = _split_human_capital_rows(rows)
+        if not any(sections.values()):
+            continue
+        task_id = report.get("task_id")
+        pdf_page = (
+            meta.get("pdf_page_number")
+            or meta.get("pdf_page")
+            or _nearest_pdf_page_for_md_line(report_md, md_line)
+        )
+        table_index = meta.get("table_index")
+        return {
+            "company_id": company_dir.name,
+            "report_id": report_id,
+            "task_id": task_id,
+            "pdf_page": pdf_page,
+            "table_index": table_index,
+            "md_line": md_line,
+            "sections": sections,
+            "open_pdf_page_url": api_url(f"/api/pdf_page/{task_id}/{pdf_page}?format=html") if task_id and pdf_page else None,
+            "open_source_page_url": api_url(f"/api/source/{task_id}/page/{pdf_page}?format=html") if task_id and pdf_page else None,
+            "open_source_table_url": api_url(f"/api/source/{task_id}/table/{table_index}?format=html") if task_id and table_index else None,
+        }
+    return None
+
+
+def _human_capital_section_table(
+    title: str,
+    rows: list[tuple[str, str]],
+    *,
+    total: int | None = None,
+    include_ratio: bool = False,
+) -> list[str]:
+    if not rows:
+        return []
+    lines = [f"### {title}"]
+    if include_ratio:
+        lines.extend(["| 类别 | 人数 | 占比 |", "| --- | ---: | ---: |"])
+        for label, value in rows:
+            lines.append(f"| {label} | {value} | {_ratio_text(value, total)} |")
+    else:
+        lines.extend(["| 项目 | 人数 |", "| --- | ---: |"])
+        for label, value in rows:
+            lines.append(f"| {label} | {value} |")
+    return lines
+
+
+def _first_value(rows: list[tuple[str, str]], label: str) -> str:
+    for row_label, value in rows:
+        if row_label == label:
+            return value
+    return ""
+
+
+def render_human_capital_markdown(result: dict[str, Any]) -> str:
+    sections = result.get("sections") or {}
+    scale = sections.get("scale") or []
+    profession = sections.get("profession") or []
+    education = sections.get("education") or []
+    total_text = _first_value(scale, "在职员工的数量合计") or _first_value(profession, "合计") or _first_value(education, "合计")
+    total = _parse_count(total_text)
+    company_name = str(result.get("company_id") or "").split("-", 1)[-1] or "该公司"
+
+    lines = ["## 结论"]
+    if total_text:
+        parent = _first_value(scale, "母公司在职员工的数量")
+        subsidiaries = _first_value(scale, "主要子公司在职员工的数量")
+        detail = []
+        if parent:
+            detail.append(f"母公司 {parent} 人")
+        if subsidiaries:
+            detail.append(f"主要子公司 {subsidiaries} 人")
+        suffix = f"；其中{('，'.join(detail))}" if detail else ""
+        lines.append(f"- **员工规模**：{company_name}在职员工数量合计 **{total_text} 人**{suffix}。")
+    if profession:
+        ranked = sorted(
+            [(label, value, _parse_count(value) or -1) for label, value in profession if label != "合计"],
+            key=lambda item: item[2],
+            reverse=True,
+        )
+        if ranked:
+            top = "、".join(
+                f"{label} {value} 人"
+                + (f"（{_ratio_text(value, total)}）" if _ratio_text(value, total) else "")
+                for label, value, _count in ranked[:2]
+            )
+            lines.append(f"- **专业构成**：人数最多的类别为 {top}。")
+    if education:
+        ranked = sorted(
+            [(label, value, _parse_count(value) or -1) for label, value in education if label != "合计"],
+            key=lambda item: item[2],
+            reverse=True,
+        )
+        if ranked:
+            top = "、".join(
+                f"{label} {value} 人"
+                + (f"（{_ratio_text(value, total)}）" if _ratio_text(value, total) else "")
+                for label, value, _count in ranked[:3]
+            )
+            lines.append(f"- **教育程度**：主要分布为 {top}。")
+
+    lines.extend(["", "## 依据/数据"])
+    lines.append(f"- 来源表：报告期末母公司和主要子公司的员工情况；pdf_page={result.get('pdf_page')}, table_index={result.get('table_index')}, md_line={result.get('md_line')}")
+    lines.append("")
+    lines.extend(_human_capital_section_table("员工规模", scale))
+    if profession:
+        lines.append("")
+        lines.extend(_human_capital_section_table("专业构成", profession, total=total, include_ratio=True))
+    if education:
+        lines.append("")
+        lines.extend(_human_capital_section_table("教育程度", education, total=total, include_ratio=True))
+
+    links = []
+    if result.get("open_pdf_page_url"):
+        links.append(f"[打开PDF页]({result['open_pdf_page_url']})")
+    if result.get("open_source_page_url"):
+        links.append(f"[查看页来源]({result['open_source_page_url']})")
+    if result.get("open_source_table_url"):
+        links.append(f"[查看表格]({result['open_source_table_url']})")
+    lines.extend(["", "## 引用来源"])
+    lines.append(
+        f"[1] source_type=wiki_report_table, file=reports/{result.get('report_id')}/report.md, "
+        f"metric=员工情况/人才结构, period={result.get('report_id')}, task_id={result.get('task_id')}, "
+        f"pdf_page={result.get('pdf_page')}, table_index={result.get('table_index')}, md_line={result.get('md_line')}"
+        + (("，" + "，".join(links)) if links else "")
+    )
+    return "\n".join(lines)
+
+
+def _statement_metric_result(message: str, context: Any | None = None) -> tuple[dict[str, Any] | None, Callable[..., str] | None]:
+    resolver, renderer = _load_statement_metric_tools()
+    if not resolver or not renderer:
+        return None, None
+    company_hint = _context_company_hint(context)
+    company_text_candidates = [message]
+    if company_hint:
+        company_text_candidates.append(company_hint)
+        company_text_candidates.append(f"{message}\n{company_hint}")
+    for company_text in company_text_candidates:
+        try:
+            result = resolver(company_text, message)
+        except Exception:
+            continue
+        if result.get("tables"):
+            return result, renderer
+    return None, renderer
+
+
+def build_statement_metric_context(message: str, context: Any | None = None) -> str | None:
+    """Inject deterministic main-statement rows for cash-flow/balance/profit questions."""
+    if not _is_statement_query(message):
+        return None
+    result, renderer = _statement_metric_result(message, context)
+    if not result or not renderer:
+        return None
+    try:
+        markdown = renderer(result, max_rows=40)
+    except Exception:
+        return None
+    return (
+        "以下是后端从本地 Wiki 三大表结构化数据确定性解析出的主表数据，优先作为本题事实依据；"
+        "主表指标不得改用 `semantic/document_links.json` 附注表溯源。\n"
+        "涉及现金流/利润表/资产负债表核心数值时，必须保留 `source_type=wiki_metrics`、"
+        "`file=metrics/three_statements.json`、`pdf_page/table_index/md_line`，不得编造或替换为其他页表。\n\n"
+        f"{markdown}"
+    )
+
+
+def build_direct_statement_metric_reply(message: str, context: Any | None = None) -> str | None:
+    """Return main-statement rows directly for deterministic statement data requests."""
+    if not _should_direct_answer_statement_query(message):
+        return None
+    result, renderer = _statement_metric_result(message, context)
+    if not result or not renderer:
+        return None
+    try:
+        return renderer(result, max_rows=40)
+    except Exception:
+        return None
+
+
+def _note_detail_result(
+    message: str,
+    context: Any | None = None,
+    *,
+    limit: int = 8,
+) -> tuple[dict[str, Any] | None, Callable[..., str] | None]:
+    resolver, renderer = _load_note_detail_tools()
+    if not resolver or not renderer:
+        return None, renderer
+
+    company_hint = _context_company_hint(context)
+    company_text_candidates = [message]
+    if company_hint:
+        company_text_candidates.append(company_hint)
+        company_text_candidates.append(f"{message}\n{company_hint}")
+
+    for company_text in company_text_candidates:
+        try:
+            result = resolver(company_text, message, limit=limit)
+        except Exception:
+            continue
+        if result.get("tables"):
+            return result, renderer
+    return None, renderer
+
+
+def build_note_detail_context(message: str, context: Any | None = None) -> str | None:
+    """Inject deterministic Wiki note-table rows for detail/composition questions."""
+    if not _should_inject_note_detail_context(message):
+        return None
+
+    result, renderer = _note_detail_result(message, context, limit=4)
+    if not result:
+        return None
+
+    try:
+        markdown = renderer(result, max_rows=12)
+    except Exception:
+        return None
+
+    return (
+        "以下是后端从本地 Wiki 确定性解析出的附注表格行，优先作为本题事实依据；"
+        "不得再回答“非结构化所以无法展示”。\n"
+        "如果用户询问明细/构成/分布，请完整列出表格记录；不要用“等/部分”省略行。"
+        "英文名称必须原样保留，空白单元格不得改写为 `0`，不得调换列含义。\n"
+        "回答时请保留或引用其中的 `source_type/file/task_id/pdf_page/table_index/md_line` 字段，"
+        "并保留可打开表格链接。\n\n"
+        f"{markdown}"
+    )
+
+
+def build_direct_note_detail_reply(message: str, context: Any | None = None) -> str | None:
+    """Return the Wiki table directly for deterministic note-detail requests."""
+    if not _should_direct_answer_note_detail(message):
+        return None
+
+    result, renderer = _note_detail_result(message, context, limit=8)
+    if result and renderer:
+        return renderer(result, max_rows=80)
+    return None
+
+
+def build_human_capital_context(message: str, context: Any | None = None) -> str | None:
+    """Inject deterministic employee/talent-structure table rows."""
+    result = _human_capital_result(message, context)
+    if not result:
+        return None
+    return (
+        "以下是后端从本地年报员工情况表确定性解析出的人才/人员结构数据，优先作为本题事实依据；"
+        "不得沿用上一轮其他公司的员工数据，也不得把 `metrics/three_statements.json` 伪装成员工来源。\n"
+        "回答时必须保留 `source_type/file/task_id/pdf_page/table_index/md_line`，并保留可打开表格链接。\n\n"
+        f"{render_human_capital_markdown(result)}"
+    )
+
+
+def build_direct_human_capital_reply(message: str, context: Any | None = None) -> str | None:
+    """Return employee/talent structure directly for deterministic HR table requests."""
+    result = _human_capital_result(message, context)
+    if not result:
+        return None
+    return render_human_capital_markdown(result)
+
+
+def _load_financial_query_api() -> Any | None:
+    script_path = str(FINANCIAL_QUERY_API_DIR)
+    if script_path not in sys.path:
+        sys.path.insert(0, script_path)
+    try:
+        return importlib.import_module("financial_query_api")
+    except Exception:
+        return None
+
+
+def _should_consider_postgres_fallback(message: str, context: Any | None = None) -> bool:
+    text = re.sub(r"\s+", "", message or "")
+    if not text or _is_general_assistant_request(text):
+        return False
+    if _is_human_capital_query(message):
+        return False
+    if _is_statement_query(message) or _should_inject_note_detail_context(message):
+        return True
+    if any(term.lower() in text.lower() for term in POSTGRES_FALLBACK_TERMS):
+        return True
+    company = _context_company(context)
+    return bool(company and any(term in text for term in ("多少", "数据", "情况", "如何", "怎么样")))
+
+
+def _postgres_query_text(message: str, context: Any | None = None) -> str:
+    hint = _context_company_hint(context)
+    if not hint:
+        return message
+    return f"{message}\n\n当前页面公司提示：{hint}"
+
+
+def _postgres_prepare_parsed(parsed: dict[str, Any], message: str) -> dict[str, Any]:
+    output = dict(parsed)
+    if output.get("metric_name") or output.get("canonical_name") or output.get("statement_type"):
+        return output
+    text = re.sub(r"\s+", "", message or "")
+    if any(term in text for term in ("财务", "业绩", "表现", "基本面", "经营情况", "主要数据", "核心数据", "数据", "情况")):
+        output["query_type"] = "company_all"
+    return output
+
+
+def _postgres_requested_metric_terms(message: str) -> list[str]:
+    text = re.sub(r"\s+", "", message or "").lower()
+    if not text:
+        return []
+    terms: list[str] = []
+    for term in (*FINANCIAL_NOTE_METRIC_TERMS, *CORE_KEY_METRIC_TERMS):
+        if str(term).lower() in text:
+            terms.append(str(term))
+    for aliases in CORE_KEY_METRIC_ALIASES.values():
+        if any(str(alias).lower() in text for alias in aliases):
+            terms.extend(str(alias) for alias in aliases)
+    return sorted(dict.fromkeys(term for term in terms if term), key=len, reverse=True)
+
+
+def _postgres_row_matches_requested_terms(row: dict[str, Any], requested_terms: list[str]) -> bool:
+    if not requested_terms:
+        return True
+    payload = _postgres_row_payload(row)
+    row_text = _normalize_financial_text(
+        " ".join(
+            str(value)
+            for value in (
+                row.get("item_name"),
+                row.get("metric_name"),
+                row.get("metric_key"),
+                row.get("canonical_name"),
+                payload.get("item_name"),
+                payload.get("metric_name"),
+                payload.get("metric_key"),
+                payload.get("canonical_name"),
+            )
+            if value not in (None, "")
+        )
+    )
+    return any(_normalize_financial_text(term) in row_text for term in requested_terms)
+
+
+def _postgres_query_metric_rows(
+    module: Any,
+    cur: Any,
+    parsed: dict[str, Any],
+    company: dict[str, Any],
+    query_text: str,
+    limit: int,
+) -> tuple[list[str], list[dict[str, Any]]]:
+    module.infer_metric_from_database(cur, parsed, company, query_text)
+    if parsed.get("query_type") == "table":
+        return module.query_statement_table(cur, parsed, company, limit)
+    source_tables, rows = module.query_metric_from_split_tables(cur, parsed, company, limit)
+    if not rows:
+        wide_tables, wide_rows = module.query_metric_from_wide(cur, parsed, company, limit)
+        source_tables = list(dict.fromkeys([*source_tables, *wide_tables]))
+        rows.extend(wide_rows)
+    return source_tables, module.dedupe_response_rows(rows, limit)
+
+
+def _postgres_enrich_rows_with_table_pages(cur: Any, rows: list[dict[str, Any]]) -> None:
+    pairs: list[tuple[str, int]] = []
+    for row in rows:
+        if _postgres_row_pdf_page(row):
+            continue
+        task_id = str(row.get("task_id") or "").strip()
+        table_index = _postgres_row_table_index(row)
+        if not task_id or table_index in (None, ""):
+            continue
+        try:
+            pair = (task_id, int(table_index))
+        except (TypeError, ValueError):
+            continue
+        if pair not in pairs:
+            pairs.append(pair)
+    if not pairs:
+        return
+    placeholders = ", ".join(["(%s, %s)"] * len(pairs))
+    params: list[Any] = []
+    for task_id, table_index in pairs:
+        params.extend([task_id, table_index])
+    try:
+        cur.execute(
+            f"""
+            SELECT task_id, table_index, pdf_page_number, markdown_line
+            FROM pdf2md.document_tables
+            WHERE (task_id, table_index) IN ({placeholders})
+            """,
+            params,
+        )
+    except Exception:
+        return
+    table_pages = {
+        (str(row.get("task_id")), int(row.get("table_index"))): dict(row)
+        for row in cur.fetchall()
+        if row.get("task_id") and row.get("table_index") is not None
+    }
+    for row in rows:
+        task_id = str(row.get("task_id") or "").strip()
+        table_index = _postgres_row_table_index(row)
+        try:
+            key = (task_id, int(table_index))
+        except (TypeError, ValueError):
+            continue
+        table = table_pages.get(key)
+        if not table:
+            continue
+        if not _postgres_row_pdf_page(row) and table.get("pdf_page_number"):
+            row["source_page_number"] = table.get("pdf_page_number")
+        if not row.get("source_markdown_line") and table.get("markdown_line"):
+            row["source_markdown_line"] = table.get("markdown_line")
+
+
+def _postgres_fallback_result(
+    message: str,
+    context: Any | None = None,
+    *,
+    limit: int = POSTGRES_FALLBACK_ROW_LIMIT,
+) -> dict[str, Any] | None:
+    if not _should_consider_postgres_fallback(message, context):
+        return None
+    module = _load_financial_query_api()
+    if module is None:
+        return None
+    query_text = _postgres_query_text(message, context)
+    try:
+        parsed = module.merge_parse(query_text, False)
+        parsed = _postgres_prepare_parsed(parsed, message)
+        with module.pg.get_connection() as conn:
+            with conn.cursor() as cur:
+                try:
+                    cur.execute("SET TRANSACTION READ ONLY")
+                except Exception:
+                    try:
+                        cur.execute("SET default_transaction_read_only = on")
+                    except Exception:
+                        pass
+                company = module.resolve_company(cur, parsed, query_text)
+                if not company:
+                    return None
+                parsed.update({f"resolved_{key}": value for key, value in company.items()})
+                requested_terms = _postgres_requested_metric_terms(message)
+                source_tables: list[str] = []
+                rows: list[dict[str, Any]] = []
+                if requested_terms:
+                    metric_parsed = dict(parsed)
+                    source_tables, rows = _postgres_query_metric_rows(
+                        module,
+                        cur,
+                        metric_parsed,
+                        company,
+                        query_text,
+                        limit,
+                    )
+                    if rows:
+                        parsed = metric_parsed
+
+                if not rows and parsed.get("query_type") == "company_all":
+                    source_tables, rows = module.query_company_all_metrics(cur, parsed, company, limit)
+                elif not rows:
+                    source_tables, rows = _postgres_query_metric_rows(
+                        module,
+                        cur,
+                        parsed,
+                        company,
+                        query_text,
+                        limit,
+                    )
+                if requested_terms and rows and not any(_postgres_row_matches_requested_terms(row, requested_terms) for row in rows):
+                    return None
+                _postgres_enrich_rows_with_table_pages(cur, rows)
+    except Exception:
+        return None
+    if not rows:
+        return None
+    return {
+        "question": message,
+        "query_text": query_text,
+        "parsed": module.normalize_json(parsed),
+        "source_tables": source_tables,
+        "rows": [module.normalize_json(row) for row in rows[:limit]],
+    }
+
+
+def _postgres_row_payload(row: dict[str, Any]) -> dict[str, Any]:
+    payload = row.get("metric_payload")
+    return payload if isinstance(payload, dict) else {}
+
+
+def _postgres_row_source(row: dict[str, Any]) -> dict[str, Any]:
+    payload = _postgres_row_payload(row)
+    source = payload.get("source")
+    return source if isinstance(source, dict) else {}
+
+
+def _postgres_row_metric_name(row: dict[str, Any]) -> str:
+    payload = _postgres_row_payload(row)
+    for value in (
+        row.get("item_name"),
+        row.get("metric_name"),
+        payload.get("item_name"),
+        payload.get("metric_name"),
+        row.get("metric_key"),
+        row.get("canonical_name"),
+        payload.get("canonical_name"),
+    ):
+        if value not in (None, ""):
+            return str(value)
+    return "未返回"
+
+
+def _postgres_row_value(row: dict[str, Any]) -> Any:
+    payload = _postgres_row_payload(row)
+    return row.get("raw_value") or row.get("value") or payload.get("raw_value") or payload.get("value")
+
+
+def _postgres_row_unit(row: dict[str, Any]) -> Any:
+    payload = _postgres_row_payload(row)
+    return row.get("unit") or payload.get("unit")
+
+
+def _postgres_row_pdf_page(row: dict[str, Any]) -> Any:
+    source = _postgres_row_source(row)
+    for value in (
+        row.get("source_page_number"),
+        row.get("pdf_page"),
+        row.get("pdf_page_number"),
+        source.get("page_number"),
+        source.get("pdf_page"),
+        source.get("pdf_page_number"),
+    ):
+        if value not in (None, ""):
+            return value
+    return None
+
+
+def _postgres_row_table_index(row: dict[str, Any]) -> Any:
+    source = _postgres_row_source(row)
+    for value in (
+        row.get("source_table_index"),
+        row.get("table_index"),
+        source.get("table_index"),
+        source.get("source_table_index"),
+    ):
+        if value not in (None, ""):
+            return value
+    return None
+
+
+def _postgres_row_md_line(row: dict[str, Any]) -> Any:
+    source = _postgres_row_source(row)
+    for value in (
+        row.get("source_markdown_line"),
+        row.get("markdown_line"),
+        row.get("md_line"),
+        source.get("markdown_line"),
+        source.get("line"),
+        source.get("md_line"),
+    ):
+        if value not in (None, ""):
+            return value
+    return None
+
+
+def _markdown_table_cell(value: Any) -> str:
+    text = str(value if value not in (None, "") else "未返回")
+    return text.replace("\n", " ").replace("|", "\\|").strip()
+
+
+def _render_postgres_fallback_context(result: dict[str, Any]) -> str:
+    rows = result.get("rows") or []
+    parsed = result.get("parsed") if isinstance(result.get("parsed"), dict) else {}
+    company_name = parsed.get("resolved_stock_name") or parsed.get("company_name") or "未返回"
+    stock_code = parsed.get("resolved_stock_code") or parsed.get("stock_code") or "未返回"
+    company_id = parsed.get("resolved_company_id") or "未返回"
+    source_tables = [str(item) for item in (result.get("source_tables") or [])]
+
+    lines = [
+        "以下是后端在本地 Wiki 确定性证据未命中或命中不足时，从 PostgreSQL `pdf2md` schema 只读查询得到的补充证据。模型可以基于这些数据回答，但必须说明这是数据库 fallback；若后续定位到 Wiki 结构化证据，默认以 Wiki 为主。",
+        "输出要求：",
+        "- 不得把 PostgreSQL fallback 伪装成 Wiki 证据。",
+        "- 只使用下方返回行里的数值、期间、公司、task_id、pdf_page、table_index 和来源表；字段为空时写 `未返回`。",
+        "- `## 引用来源` 必须保留 `source_type=postgresql`、`table`、`task_id`、`pdf_page`、`table_index`。",
+        f"- 公司: {company_name} / 代码 {stock_code} / company_id={company_id}",
+        f"- 查询类型: {parsed.get('query_type') or '未返回'} / statement_type={parsed.get('statement_type') or '未返回'} / metric={parsed.get('metric_name') or parsed.get('canonical_name') or '未返回'}",
+        f"- 数据源表: {', '.join(source_tables) if source_tables else '未返回'}",
+        "",
+        "## PostgreSQL 补充底稿",
+        "| 来源表 | 项目/指标 | 期间 | 原始值/值 | 单位 | task_id | pdf_page | table_index |",
+        "| --- | --- | --- | ---: | --- | --- | ---: | ---: |",
+    ]
+    for row in rows:
+        pdf_page = _postgres_row_pdf_page(row)
+        table_index = _postgres_row_table_index(row)
+        lines.append(
+            "| "
+            + " | ".join(
+                _markdown_table_cell(value)
+                for value in (
+                    row.get("source_table"),
+                    _postgres_row_metric_name(row),
+                    row.get("period_key") or row.get("report_period") or row.get("report_year"),
+                    _postgres_row_value(row),
+                    _postgres_row_unit(row),
+                    row.get("task_id"),
+                    pdf_page,
+                    table_index,
+                )
+            )
+            + " |"
+        )
+
+    lines.extend(["", "## PostgreSQL 引用"])
+    for index, row in enumerate(rows, start=1):
+        pdf_page = _postgres_row_pdf_page(row)
+        table_index = _postgres_row_table_index(row)
+        task_id = row.get("task_id")
+        links = []
+        pdf_url = _evidence_url(task_id, pdf_page, table_index, "pdf")
+        page_url = _evidence_url(task_id, pdf_page, table_index, "page")
+        table_url = _evidence_url(task_id, pdf_page, table_index, "table")
+        if pdf_url:
+            links.append(f"[打开PDF页]({pdf_url})")
+        if page_url:
+            links.append(f"[查看页来源]({page_url})")
+        if table_url:
+            links.append(f"[查看表格]({table_url})")
+        lines.append(
+            f"[P{index}] source_type=postgresql, table={row.get('source_table') or '未返回'}, "
+            f"statement_id={row.get('statement_id') or '未返回'}, metric={_postgres_row_metric_name(row)}, "
+            f"period_key={row.get('period_key') or '未返回'}, task_id={task_id or '未返回'}, "
+            f"pdf_page={pdf_page or '未返回'}, table_index={table_index if table_index not in (None, '') else '未返回'}, "
+            f"md_line={_postgres_row_md_line(row) or '未返回'}"
+            + (("，" + "，".join(links)) if links else "")
+        )
+    return "\n".join(lines)
+
+
+def build_postgres_fallback_context(message: str, context: Any | None = None) -> str | None:
+    result = _postgres_fallback_result(message, context)
+    if not result:
+        return None
+    return _render_postgres_fallback_context(result)
+
+
+def _needs_financial_evidence_contract(message: str, context: Any | None = None) -> bool:
+    return (
+        _is_statement_query(message)
+        or _should_inject_note_detail_context(message)
+        or _question_needs_three_statement_context(message, context)
+        or _should_consider_wiki_fulltext_fallback(message, context)
+        or _should_consider_postgres_fallback(message, context)
+    )
+
+
+def _has_structured_evidence_trace(reply: str) -> bool:
+    text = reply or ""
+    return (
+        "source_type=" in text
+        and "task_id=" in text
+        and ("pdf_page=" in text or "pdf_page_number=" in text)
+        and "table_index=" in text
+    )
+
+
+def _is_runtime_status_reply(reply: str) -> bool:
+    text = (reply or "").lstrip()
+    return any(text.startswith(prefix) for prefix in RUNTIME_STATUS_PREFIXES)
+
+
+def build_financial_evidence_fallback_reply(message: str, context: Any | None = None) -> str | None:
+    """Return deterministic evidence when a model skips required citations."""
+    three_statement_context = build_three_statement_core_context(message, context)
+    if three_statement_context:
+        return (
+            "## 证据校验\n"
+            "- 模型本轮输出缺少可解析的本地 Wiki 三大表证据引用，后端已阻断该事实答案。\n"
+            "- 以下返回后端确定性解析出的三大表核心底稿；需要润色或解释时，应基于这些来源继续组织语言。\n\n"
+            f"{three_statement_context}"
+        )
+
+    if _is_statement_query(message):
+        result, renderer = _statement_metric_result(message, context)
+        if result and renderer:
+            try:
+                body = renderer(result, max_rows=40)
+            except Exception:
+                body = None
+            if body:
+                return (
+                    "## 证据校验\n"
+                    "- 模型本轮输出缺少可解析的本地 Wiki 证据引用，后端已阻断该事实答案。\n"
+                    "- 以下返回后端确定性解析出的主表证据；需要解释或评价时，应基于这些来源继续分析。\n\n"
+                    f"{body}"
+                )
+
+    if _should_inject_note_detail_context(message):
+        result, renderer = _note_detail_result(message, context, limit=8)
+        if result and renderer:
+            try:
+                body = renderer(result, max_rows=80)
+            except Exception:
+                body = None
+            if body:
+                return (
+                    "## 证据校验\n"
+                    "- 模型本轮输出缺少可解析的本地 Wiki 证据引用，后端已阻断该事实答案。\n"
+                    "- 以下返回后端确定性解析出的附注证据；需要解释或评价时，应基于这些来源继续分析。\n\n"
+                    f"{body}"
+                )
+    wiki_fulltext_context = build_wiki_fulltext_fallback_context(message, context)
+    if wiki_fulltext_context:
+        return (
+            "## 证据校验\n"
+            "- 模型本轮输出缺少可解析的结构化 Wiki 证据引用；后端已改用完整年报 Markdown 和完整 document_full.json 兜底检索。\n"
+            "- 以下返回后端确定性检索出的原文证据；需要解释或评价时，应基于这些来源继续分析。\n\n"
+            f"{wiki_fulltext_context}"
+        )
+    postgres_context = build_postgres_fallback_context(message, context)
+    if postgres_context:
+        return (
+            "## 证据校验\n"
+            "- 模型本轮输出缺少可解析的本地 Wiki 证据引用，且 Wiki 确定性解析未返回足够证据。\n"
+            "- 以下返回后端只读查询 PostgreSQL `pdf2md` 得到的补充证据；需要解释或评价时，应基于这些来源继续分析。\n\n"
+            f"{postgres_context}"
+        )
+    return None
+
+
+def enforce_financial_evidence_contract(
+    message: str,
+    context: Any | None,
+    reply: str,
+) -> str:
+    """Do not let financial fact answers enter history without structured evidence."""
+    if not _needs_financial_evidence_contract(message, context):
+        return reply
+    if _is_runtime_status_reply(reply) or _has_structured_evidence_trace(reply):
+        return reply
+    fallback = build_financial_evidence_fallback_reply(message, context)
+    return fallback or reply
+
+
 def format_chat_context(context: Any | None) -> str | None:
     if not context:
         return None
@@ -1067,16 +4084,108 @@ def build_session_contextual_input(
     session_id: str,
     context: Any | None = None,
     allow_initialize: bool = False,
+    local_memory_context: str | None = None,
 ) -> str:
+    if _is_general_assistant_request(message):
+        return "\n\n".join(
+            [
+                GENERAL_ASSISTANT_CONTEXT,
+                CHAT_OUTPUT_CONTRACT,
+                f"用户问题：{message}",
+            ]
+        )
+
     default_context = get_session_default_context(
         profile,
         session_id,
         context,
         allow_initialize=allow_initialize,
     )
-    if not default_context:
-        return message
-    return f"{default_context}\n\n用户问题：{message}"
+    blocks: list[str] = []
+    if default_context:
+        blocks.append(default_context)
+    if local_memory_context:
+        blocks.append(local_memory_context)
+    company_scope_context = build_company_wiki_scope_context(message, context)
+    if company_scope_context:
+        blocks.append(company_scope_context)
+    human_capital_context = build_human_capital_context(message, context)
+    has_deterministic_evidence_context = False
+    if human_capital_context:
+        blocks.append(human_capital_context)
+        has_deterministic_evidence_context = True
+    else:
+        three_statement_core_context = build_three_statement_core_context(message, context)
+        if three_statement_core_context:
+            blocks.append(three_statement_core_context)
+            has_deterministic_evidence_context = True
+        statement_context = build_statement_metric_context(message, context)
+        if statement_context and statement_context not in blocks:
+            blocks.append(statement_context)
+            has_deterministic_evidence_context = True
+        note_detail_context = build_note_detail_context(message, context)
+        if note_detail_context:
+            blocks.append(note_detail_context)
+            has_deterministic_evidence_context = True
+    if not has_deterministic_evidence_context:
+        wiki_fulltext_context = build_wiki_fulltext_fallback_context(message, context)
+        if wiki_fulltext_context:
+            blocks.append(wiki_fulltext_context)
+            has_deterministic_evidence_context = True
+    if not has_deterministic_evidence_context:
+        postgres_context = build_postgres_fallback_context(message, context)
+        if postgres_context:
+            blocks.append(postgres_context)
+    blocks.append(CHAT_OUTPUT_CONTRACT)
+    blocks.append(f"用户问题：{message}")
+    return "\n\n".join(blocks)
+
+
+def build_hermes_run_input(
+    message: str,
+    *,
+    profile: HermesProfile,
+    session_id: str,
+    context: Any | None = None,
+    allow_initialize: bool = False,
+    attachments: Any | None = None,
+    local_memory_context: str | None = None,
+) -> str | list[dict[str, Any]]:
+    contextual_text = build_session_contextual_input(
+        message,
+        profile=profile,
+        session_id=session_id,
+        context=context,
+        allow_initialize=allow_initialize,
+        local_memory_context=local_memory_context,
+    )
+    all_attachments = _attachment_dicts(attachments)
+    image_attachments = _image_attachment_dicts(all_attachments)
+    document_context = _document_attachment_context(all_attachments)
+    if not all_attachments:
+        return contextual_text
+
+    image_path_hints = "\n".join(
+        f"[Image attached at: {item.get('path')}]"
+        for item in image_attachments
+        if item.get("path")
+    )
+    text_blocks = [contextual_text]
+    if document_context:
+        text_blocks.append(document_context)
+    if image_path_hints:
+        text_blocks.append(image_path_hints)
+    text = "\n\n".join(block for block in text_blocks if block)
+    if not image_attachments:
+        return text
+
+    parts: list[dict[str, Any]] = [{"type": "text", "text": text}]
+    for item in image_attachments:
+        data_url = _image_attachment_data_url(item)
+        if data_url:
+            parts.append({"type": "image_url", "image_url": {"url": data_url}})
+
+    return [{"role": "user", "content": parts}]
 
 
 def hermes_timeout() -> httpx.Timeout:
@@ -1095,12 +4204,29 @@ async def collect_chat_reply(
     profile: HermesProfile,
     context: Any | None = None,
     display_message: str | None = None,
+    attachments: Any | None = None,
     history_limit: int = HISTORY_LIMIT,
 ) -> str:
-    message_hash = _dedupe_hash(message, context)
-    duplicate_reply = _recent_duplicate_reply(profile, session_id, message_hash)
-    if duplicate_reply:
-        return duplicate_reply
+    all_attachments = _attachment_dicts(attachments)
+    message_hash = _dedupe_hash_with_attachments(message, context, all_attachments)
+    user_display_message = _display_message_with_attachments(
+        (display_message or message).strip() or message,
+        all_attachments,
+    )
+    catalog_reply = build_wiki_catalog_reply(message)
+    if catalog_reply or _is_general_assistant_request(message):
+        _forget_recent_completed_run(profile, session_id, message_hash)
+    else:
+        duplicate_reply = _recent_duplicate_reply(profile, session_id, message_hash)
+        if duplicate_reply:
+            return duplicate_reply
+
+    if catalog_reply:
+        await save_message(async_session, "user", user_display_message, session_id)
+        await save_message(async_session, "assistant", catalog_reply, session_id)
+        await refresh_session_memory(async_session, profile, session_id)
+        _remember_completed_run(profile, session_id, message_hash, catalog_reply)
+        return catalog_reply
 
     completed_guard_input: str | None = None
     if profile == "analysis" and not _force_rebuild_requested(message) and _analysis_completed_guard_applies(message):
@@ -1109,21 +4235,27 @@ async def collect_chat_reply(
             completed_guard_input = _analysis_completion_guard_input(message, completed_artifacts)
 
     history = await load_history(async_session, session_id, limit=history_limit)
-    await save_message(async_session, "user", (display_message or message).strip() or message, session_id)
+    local_memory_context = await ensure_local_memory_context(async_session, profile, session_id)
+    await save_message(async_session, "user", user_display_message, session_id)
 
     run_id = await create_run(
-        build_session_contextual_input(
+        build_hermes_run_input(
             completed_guard_input or message,
             profile=profile,
             session_id=session_id,
             context=context,
             allow_initialize=not history,
+            attachments=all_attachments,
+            local_memory_context=local_memory_context,
         ),
         history,
         profile=profile,
+        session_id=hermes_runs_session_id(profile, session_id),
     )
     state = ActiveRunState(profile=profile, session_id=session_id, run_id=run_id)
     state.message_hash = message_hash
+    state.original_message = message
+    state.context = context
     ACTIVE_RUNS[_active_key(profile, session_id)] = state
     try:
         reply = await asyncio.wait_for(
@@ -1136,8 +4268,11 @@ async def collect_chat_reply(
     finally:
         ACTIVE_RUNS.pop(_active_key(profile, session_id), None)
 
-    reply = append_missing_pdf_source_links(reply)
+    reply = normalize_evidence_trace_for_display(reply)
+    reply = enforce_financial_evidence_contract(message, context, reply)
+    reply = normalize_evidence_trace_for_display(reply)
     await save_message(async_session, "assistant", reply, session_id)
+    await refresh_session_memory(async_session, profile, session_id)
     _remember_completed_run(profile, session_id, message_hash, reply)
     return reply
 
@@ -1212,6 +4347,7 @@ async def _collect_stream_run(
                 elif ev.type == "tool.started":
                     tool_label = ev.tool or "工具"
                     preview = ev.preview or ""
+                    display_tool_label = _display_tool_label(tool_label, preview)
                     tool_signature = _hash_text(f"{tool_label}\n{preview}")
                     state.last_tool_started_signature = tool_signature
                     state.tool_events_since_delta += 1
@@ -1224,14 +4360,14 @@ async def _collect_stream_run(
                         state.last_tool_preview = preview[:220] if preview else ""
                     await _append_progress_event(
                         state,
-                        _progress_payload(
-                            status="running",
-                            title=f"正在执行 {tool_label}",
-                            detail=preview[:180] if preview else "智能体正在调用工具",
-                            source="tool",
-                            tool=tool_label,
-                        ),
-                    )
+	                        _progress_payload(
+	                            status="running",
+	                            title=f"正在执行 {display_tool_label}",
+	                            detail=preview[:180] if preview else "智能体正在调用工具",
+	                            source="tool",
+	                            tool=display_tool_label,
+	                        ),
+	                    )
                     await _append_state_event(
                         state,
                         "tool",
@@ -1279,6 +4415,7 @@ async def _collect_stream_run(
                 elif ev.type == "tool.completed":
                     state.tool_events_since_delta += 1
                     tool_label = ev.tool or "工具"
+                    display_tool_label = _display_tool_label(tool_label, state.last_tool_preview)
                     tool_signature = state.last_tool_started_signature or _hash_text(tool_label)
                     if ev.error:
                         if tool_signature == state.last_tool_error_signature:
@@ -1293,14 +4430,14 @@ async def _collect_stream_run(
                         state.last_tool_error_signature = None
                     await _append_progress_event(
                         state,
-                        _progress_payload(
-                            status="error" if ev.error else "running",
-                            title=f"{tool_label} 执行{'异常' if ev.error else '完成'}",
-                            detail=f"耗时 {ev.duration:.1f}s" if isinstance(ev.duration, (int, float)) else None,
-                            source="tool",
-                            tool=tool_label,
-                        ),
-                    )
+	                        _progress_payload(
+	                            status="error" if ev.error else "running",
+	                            title=f"{display_tool_label} 执行{'异常' if ev.error else '完成'}",
+	                            detail=f"耗时 {ev.duration:.1f}s" if isinstance(ev.duration, (int, float)) else None,
+	                            source="tool",
+	                            tool=display_tool_label,
+	                        ),
+	                    )
                     await _append_state_event(
                         state,
                         "tool",
@@ -1453,12 +4590,18 @@ async def _collect_stream_run(
 
             if full_reply:
                 history_reply = _sanitize_assistant_history_reply(full_reply) if failed else full_reply
-                reply = append_missing_pdf_source_links(history_reply)
+                reply = normalize_evidence_trace_for_display(history_reply)
+                reply = enforce_financial_evidence_contract(
+                    state.original_message or "",
+                    state.context,
+                    reply,
+                )
+                reply = normalize_evidence_trace_for_display(reply)
                 citation_addition = reply[len(history_reply):]
-                if citation_addition and not failed:
+                if reply != full_reply and not failed:
                     full_reply = reply
-                    await _append_state_event(state, "delta", {"content": citation_addition})
-                await save_message_in_background("assistant", reply, state.session_id)
+                    await _append_state_event(state, "replace", {"content": reply})
+                await save_message_in_background("assistant", reply, state.session_id, profile=state.profile)
                 _remember_completed_run(state.profile, state.session_id, state.message_hash, reply)
 
             if not failed:
@@ -1490,10 +4633,16 @@ async def stream_chat_reply(
     profile: HermesProfile,
     context: Any | None = None,
     display_message: str | None = None,
+    attachments: Any | None = None,
     history_limit: int = HISTORY_LIMIT,
     done_payload_factory: Callable[[], Awaitable[dict]] | None = None,
 ) -> AsyncGenerator[dict, None]:
-    message_hash = _dedupe_hash(message, context)
+    all_attachments = _attachment_dicts(attachments)
+    message_hash = _dedupe_hash_with_attachments(message, context, all_attachments)
+    user_display_message = _display_message_with_attachments(
+        (display_message or message).strip() or message,
+        all_attachments,
+    )
 
     if has_active_run(profile, session_id):
         async for event in stream_active_run_events(
@@ -1504,10 +4653,23 @@ async def stream_chat_reply(
             yield event
         return
 
-    duplicate_reply = _recent_duplicate_reply(profile, session_id, message_hash)
-    if duplicate_reply:
-        yield {"event": "delta", "data": json.dumps({"content": duplicate_reply}, ensure_ascii=False)}
-        yield {"event": "done", "data": json.dumps({"new_achievements": [], "deduped": True}, ensure_ascii=False)}
+    catalog_reply = build_wiki_catalog_reply(message)
+    if catalog_reply or _is_general_assistant_request(message):
+        _forget_recent_completed_run(profile, session_id, message_hash)
+    else:
+        duplicate_reply = _recent_duplicate_reply(profile, session_id, message_hash)
+        if duplicate_reply:
+            yield {"event": "delta", "data": json.dumps({"content": duplicate_reply}, ensure_ascii=False)}
+            yield {"event": "done", "data": json.dumps({"new_achievements": [], "deduped": True}, ensure_ascii=False)}
+            return
+
+    if catalog_reply:
+        await save_message(async_session, "user", user_display_message, session_id)
+        await save_message(async_session, "assistant", catalog_reply, session_id)
+        await refresh_session_memory(async_session, profile, session_id)
+        _remember_completed_run(profile, session_id, message_hash, catalog_reply)
+        yield {"event": "delta", "data": json.dumps({"content": catalog_reply}, ensure_ascii=False)}
+        yield {"event": "done", "data": json.dumps({"new_achievements": [], "catalog": True}, ensure_ascii=False)}
         return
 
     completed_guard_input: str | None = None
@@ -1519,21 +4681,27 @@ async def stream_chat_reply(
             completed_guard_input = _analysis_completion_guard_input(message, completed_artifacts)
 
     history = await load_history(async_session, session_id, limit=history_limit)
-    await save_message(async_session, "user", (display_message or message).strip() or message, session_id)
+    local_memory_context = await ensure_local_memory_context(async_session, profile, session_id)
+    await save_message(async_session, "user", user_display_message, session_id)
 
     run_id = await create_run(
-        build_session_contextual_input(
+        build_hermes_run_input(
             completed_guard_input or message,
             profile=profile,
             session_id=session_id,
             context=context,
             allow_initialize=not history,
+            attachments=all_attachments,
+            local_memory_context=local_memory_context,
         ),
         history,
         profile=profile,
+        session_id=hermes_runs_session_id(profile, session_id),
     )
     state = ActiveRunState(profile=profile, session_id=session_id, run_id=run_id)
     state.message_hash = message_hash
+    state.original_message = message
+    state.context = context
     ACTIVE_RUNS[_active_key(profile, session_id)] = state
     await _append_state_event(state, "run", {"run_id": run_id})
     async def guarded_done_payload() -> dict:

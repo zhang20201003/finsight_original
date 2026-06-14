@@ -10,8 +10,10 @@ import {
   Plus,
   Copy,
 } from 'lucide-react'
+import ChatAttachmentList from './ChatAttachmentList'
 import PetFairy, { type PetFairyState } from './PetFairy'
 import MessageRenderer from './MessageRenderer'
+import MessageTimestamp from './MessageTimestamp'
 import SessionHistoryList from './SessionHistoryList'
 import { useToast } from '../ui'
 import { useAgentChat, type AgentMessage } from '../../lib/useAgentChat'
@@ -36,9 +38,13 @@ export default function ChatBot() {
     input,
     setInput,
     sending,
+    attachments,
+    uploadingAttachments,
     composing,
     setComposing,
     sendMessage,
+    uploadAttachments,
+    removeAttachment,
     newChat,
     loadSessions,
     switchSession,
@@ -47,6 +53,7 @@ export default function ChatBot() {
   } = useAgentChat('/api')
   const messagesEnd = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const assistantStreaming = messages.some((msg) => msg.role === 'assistant' && msg.streaming)
   const assistantHasContent = messages.some((msg) => msg.role === 'assistant' && msg.streaming && msg.content)
   const hadError = messages.some((msg) => msg.role === 'assistant' && msg.content.startsWith('[错误]'))
@@ -65,6 +72,21 @@ export default function ChatBot() {
     if (e.key === 'Enter' && !e.shiftKey && !composing) {
       e.preventDefault()
       sendMessage()
+    }
+  }
+
+  const handleAttachmentChange = async (files: FileList | null) => {
+    if (!files?.length) return
+    try {
+      await uploadAttachments(files)
+    } catch (error) {
+      toast({
+        type: 'error',
+        title: '附件上传失败',
+        description: error instanceof Error ? error.message : '请检查附件格式和大小。',
+      })
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = ''
     }
   }
 
@@ -211,38 +233,42 @@ export default function ChatBot() {
                     <PetFairy state={messageFairyState(msg)} size="lg" label="当前助手状态" />
                   </div>
                 )}
-                <div
-                  className={`rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${msg.role === 'user' ? 'max-w-[84%]' : 'max-w-[96%]'} ${
-                    msg.role === 'user'
-                      ? 'rounded-br-md bg-blue-100 text-blue-900'
-                      : 'rounded-bl-md bg-bg text-text'
-                  }`}
-                >
-                  {msg.content ? (
-                    <MessageRenderer
-                      content={msg.content}
-                      streaming={msg.streaming}
-                      variant={msg.role === 'user' ? 'user' : 'assistant'}
-                    />
-                  ) : (
-                    msg.streaming ? '正在思考...' : ''
-                  )}
-                  {msg.streaming && msg.content && (
-                    <span className="ml-0.5 inline-block h-4 w-1.5 animate-pulse bg-primary" />
-                  )}
-                  {msg.content && !msg.streaming && (
-                    <div className="chat-message-actions">
-                      <button
-                        type="button"
-                        className="chat-message-copy"
-                        onClick={() => copyMessage(msg.content)}
-                        aria-label="复制消息"
-                      >
-                        <Copy className="h-3 w-3" />
-                        复制
-                      </button>
-                    </div>
-                  )}
+                <div className={`flex flex-col ${msg.role === 'user' ? 'max-w-[84%] items-end' : 'max-w-[96%] items-start'}`}>
+                  <div
+                    className={`w-fit max-w-full rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
+                      msg.role === 'user'
+                        ? 'rounded-br-md bg-blue-100 text-blue-900'
+                        : 'rounded-bl-md bg-bg text-text'
+                    }`}
+                  >
+                    {msg.content ? (
+                      <MessageRenderer
+                        content={msg.content}
+                        streaming={msg.streaming}
+                        variant={msg.role === 'user' ? 'user' : 'assistant'}
+                      />
+                    ) : (
+                      msg.streaming ? '正在思考...' : ''
+                    )}
+                    <ChatAttachmentList attachments={msg.attachments} />
+                    {msg.streaming && msg.content && (
+                      <span className="ml-0.5 inline-block h-4 w-1.5 animate-pulse bg-primary" />
+                    )}
+                    {msg.content && !msg.streaming && (
+                      <div className="chat-message-actions">
+                        <button
+                          type="button"
+                          className="chat-message-copy"
+                          onClick={() => copyMessage(msg.content)}
+                          aria-label="复制消息"
+                        >
+                          <Copy className="h-3 w-3" />
+                          复制
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <MessageTimestamp value={msg.createdAt} align={msg.role === 'user' ? 'right' : 'left'} />
                 </div>
               </div>
             ))}
@@ -264,8 +290,23 @@ export default function ChatBot() {
                 rows={1}
                 className="chat-composer-textarea chat-composer-textarea-compact"
               />
+                <ChatAttachmentList attachments={attachments} composer onRemove={removeAttachment} />
                 <div className="chat-composer-footer">
-                  <button className="chat-composer-tool" aria-label="添加附件" type="button">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,text/markdown,text/plain,text/csv,application/json,application/rtf,.md,.markdown,.txt,.csv,.json,.rtf,.doc,.docx,.pdf"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => handleAttachmentChange(e.target.files)}
+                  />
+                  <button
+                    className="chat-composer-tool"
+                    aria-label="添加附件"
+                    type="button"
+                    disabled={sending || uploadingAttachments}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
                     <Paperclip className="h-4 w-4" />
                   </button>
                   <div className="chat-composer-actions">
@@ -286,7 +327,7 @@ export default function ChatBot() {
                     )}
                     <button
                       onClick={() => sendMessage()}
-                      disabled={sending || !input.trim()}
+                      disabled={sending || uploadingAttachments || (!input.trim() && attachments.length === 0)}
                       className="chat-composer-send"
                       aria-label="发送消息"
                     >

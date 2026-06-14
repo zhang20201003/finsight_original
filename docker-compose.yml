@@ -1,0 +1,150 @@
+version: "3.8"
+
+services:
+  web:
+    image: node:24-bookworm
+    working_dir: /workspace/apps/web
+    command: sh -lc "npm install && npm run dev -- --host 0.0.0.0 --port 5173"
+    ports:
+      - "${FRONTEND_PORT:-5173}:5173"
+    environment:
+      NODE_ENV: production
+      FINSIGHT_BACKEND_URL: http://api-gateway:10081
+      FINSIGHT_REPORT_FINDER_URL: http://report-finder:8000
+      FINSIGHT_PDFAPI_URL: http://pdf-parser:5000
+    volumes:
+      - .:/workspace
+    depends_on:
+      - api-gateway
+    restart: unless-stopped
+
+  api-gateway:
+    image: ghcr.io/astral-sh/uv:python3.12-bookworm
+    working_dir: /workspace/apps/api-gateway
+    command: sh -lc "uv sync && uv run uvicorn main:app --host 0.0.0.0 --port 10081"
+    ports:
+      - "${API_GATEWAY_PORT:-10081}:10081"
+    environment:
+      WIKI_ROOT: /data/wiki
+      REPORT_DOWNLOADS_ROOT: /data/downloads
+      PDF2MD_API_BASE: http://pdf-parser:5000
+      PDF2MD_ROOT: /app/pdf-parser
+      PDF_RESULTS_ROOT: /app/pdf-parser/results
+      DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:-changeme}@postgres:5432/finsight
+      REPORT_FINDER_HEALTH_URL: http://report-finder:8000/health
+      PDF2MD_HEALTH_URL: http://pdf-parser:5000/api/health
+    volumes:
+      - .:/workspace
+      - wiki_data:/data/wiki
+      - downloads_data:/data/downloads
+      - pdf_parser_data:/app/pdf-parser
+    depends_on:
+      - postgres
+      - pdf-parser
+      - report-finder
+    restart: unless-stopped
+
+  report-finder:
+    image: ghcr.io/astral-sh/uv:python3.12-bookworm
+    working_dir: /workspace/services/report-finder
+    command: sh -lc "uv sync && uv run uvicorn report_finder_service.app:app --host 0.0.0.0 --port 8000"
+    ports:
+      - "${REPORT_FINDER_PORT:-8000}:8000"
+    volumes:
+      - .:/workspace
+      - downloads_data:/app/downloads
+    restart: unless-stopped
+
+  pdf-parser:
+    image: python:3.12-slim
+    working_dir: /workspace/services/pdf-parser
+    command: sh -lc "pip install --no-cache-dir -r requirements.txt && python app.py"
+    ports:
+      - "${PDF2MD_PORT:-5000}:5000"
+    environment:
+      MINERU_API_URL: http://mineru:8003
+      VLM_API_URL: http://vlm:8002
+      PDF2MD_USE_DATA_LAYOUT: "1"
+      PDF2MD_DATA_DIR: /app/data
+    volumes:
+      - .:/workspace
+      - pdf_parser_data:/app/data
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    ports:
+      - "${PGPORT:-5432}:5432"
+    environment:
+      POSTGRES_DB: finsight
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+
+  milvus:
+    image: milvusdb/milvus:v2.3.0
+    ports:
+      - "${MILVUS_PORT:-19530}:19530"
+    environment:
+      ETCD_ENDPOINTS: etcd:2379
+      MINIO_ADDRESS: minio:9000
+    depends_on:
+      - etcd
+      - minio
+    restart: unless-stopped
+
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.5
+    environment:
+      ETCD_AUTO_COMPACTION_MODE: revision
+      ETCD_AUTO_COMPACTION_RETENTION: "1000"
+      ETCD_QUOTA_BACKEND_BYTES: "4294967296"
+      ETCD_SNAPSHOT_COUNT: "50000"
+    command: etcd -advertise-client-urls=http://127.0.0.1:2379 -listen-client-urls http://0.0.0.0:2379 --data-dir /etcd
+    volumes:
+      - etcd_data:/etcd
+    restart: unless-stopped
+
+  minio:
+    image: minio/minio:RELEASE.2023-03-20T20-16-18Z
+    environment:
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
+    command: minio server /minio_data
+    volumes:
+      - minio_data:/minio_data
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:latest
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+    volumes:
+      - grafana_data:/var/lib/grafana
+    restart: unless-stopped
+
+volumes:
+  wiki_data:
+  downloads_data:
+  pdf_parser_data:
+  postgres_data:
+  redis_data:
+  etcd_data:
+  minio_data:
+  grafana_data:
+
+networks:
+  default:
+    name: finsight_network

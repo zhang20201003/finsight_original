@@ -160,8 +160,8 @@ backend/
 | `DB_IMPORT_SCRIPT` | `/home/maoyd/DB/PROGRAM/import_document_full_to_postgres.py` | document_full 导入 PostgreSQL 的脚本 |
 | `DB_CONFIG_PY` | `/home/maoyd/finance_evidence_poc/DB/DML/postgresql_connect.py` | PostgreSQL 连接配置脚本 |
 | `FINSIGHT_CONFIG_DIR` | `backend/.finsight` | LLM 设置 JSON 保存目录 |
-| `FINSIGHT_LOCAL_LLM_BASE_URL` | `http://127.0.0.1:8004/v1` | 设置页和语义增强的本地模型默认地址 |
-| `FINSIGHT_LOCAL_LLM_MODEL` | `Qwen3.6-35B-A3B-FP8` | 设置页和语义增强的本地模型默认名称 |
+| `FINSIGHT_LOCAL_LLM_BASE_URL` | `http://127.0.0.1:8004/v1` | 设置页和语义增强的本地模型默认地址；默认 Qwen3.6，可在设置页切换到 Gemma4 `http://127.0.0.1:8006/v1` |
+| `FINSIGHT_LOCAL_LLM_MODEL` | `Qwen3.6-35B-A3B-FP8` | 设置页和语义增强的本地模型默认名称；Gemma4 可选值为 `Gemma-4-26B-A4B-it-NVFP4` |
 
 ## 6. Hermes Agent 对接
 
@@ -304,14 +304,14 @@ Wiki 公司目录预期结构：
 
 Wiki 保持知识入口范围，不作为全量解析产物仓库：全量解析信息由 `/home/maoyd/finsight/pdf2md_web/results/<task_id>` 与 PostgreSQL `pdf2md` schema 承担。Wiki report 目录只保留报告正文、兼容语义层的 `document_full.json`、`report.json` 和轻量 `artifact_manifest.json`；manifest 记录核心产物路径、hash、schema/rule 版本，用于判断 Wiki/语义层/DB 是否过期。
 
-语义步骤会先运行规则层，再默认调用本地 Qwen3.6 生成 LLM 增强层。LLM 输出在 `companies/<company_id>/semantic/llm/<report_id>/`，包含 `enrichment.json`、`business_profile.json`、`claims.json`、`risks.json`、`events.json`、`review_queue.json` 和 `extraction_log.json`。该层只读取规则层 `segments/evidence/facts/claims`，不直接扫描全量 `document_full.json`，也不覆盖规则层事实。
+语义步骤会先运行规则层，再默认调用本地 Qwen3.6 生成 LLM 增强层；在设置页切换本地模型后，也可调用当前运行的 Gemma4。LLM 输出在 `companies/<company_id>/semantic/llm/<report_id>/`，包含 `enrichment.json`、`business_profile.json`、`claims.json`、`risks.json`、`events.json`、`review_queue.json` 和 `extraction_log.json`。该层只读取规则层 `segments/evidence/facts/claims`，不直接扫描全量 `document_full.json`，也不覆盖规则层事实。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | `GET` | `/api/workflow/task/{task_id}/status` | 检查核心产物包、Wiki、semantic、DB 状态与 stale 信息 |
 | `GET` | `/api/workflow/task/{task_id}/preflight` | 检查核心文件、脚本、数据库连接等预检项 |
 | `POST` | `/api/workflow/task/{task_id}/wiki-import` | 将报告入口和轻量 manifest 导入 Wiki |
-| `POST` | `/api/workflow/task/{task_id}/semantic` | 运行规则语义层，并默认调用本地 Qwen3.6 生成 LLM 增强层 |
+| `POST` | `/api/workflow/task/{task_id}/semantic` | 运行规则语义层，并按设置页本地模型配置调用 Qwen3.6 或 Gemma4 生成 LLM 增强层 |
 | `POST` | `/api/workflow/task/{task_id}/db-import` | 导入 PostgreSQL |
 | `POST` | `/api/workflow/task/{task_id}/run-remaining` | 后台顺序运行未就绪/已过期的 Wiki、语义层和 DB 步骤 |
 | `GET` | `/api/workflow/job/{job_id}` | 查询后台流水线任务状态 |
