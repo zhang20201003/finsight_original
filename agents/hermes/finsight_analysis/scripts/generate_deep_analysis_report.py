@@ -13,15 +13,16 @@ from typing import Any
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-WIKI_TRACKING_SCRIPTS = Path("/home/maoyd/wiki/tracking/scripts")
+REPO_ROOT = Path(__file__).resolve().parents[4]
+API_GATEWAY_DIR = REPO_ROOT / "apps" / "api-gateway"
 WIKISET_DIR = Path("/home/maoyd/wiki/wikiset")
 
-for path in (SCRIPT_DIR, WIKI_TRACKING_SCRIPTS, WIKISET_DIR):
+for path in (SCRIPT_DIR, API_GATEWAY_DIR, WIKISET_DIR):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
 from company_identity import safe_slug_part  # type: ignore
-from local_citations import resolve_citation_refs  # type: ignore
+from services.local_citations import resolve_citation_refs  # type: ignore
 from wiki_data_accessor import WikiDataAccessor  # type: ignore
 
 

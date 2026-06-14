@@ -1,37 +1,29 @@
 import re
-import sys
 import os
 import importlib
 from pathlib import Path
 from urllib.parse import urlsplit
 
-SHARED_SCRIPT_DIR = Path("/home/maoyd/.hermes/profiles/shared/scripts")
-TRACKING_SCRIPT_DIR = Path("/home/maoyd/wiki/tracking/scripts")
-for script_dir in (TRACKING_SCRIPT_DIR, SHARED_SCRIPT_DIR):
-    script_path = str(script_dir)
-    if script_path in sys.path:
-        sys.path.remove(script_path)
-    sys.path.insert(0, script_path)
-
 _LOCAL_CITATIONS_MODULE = None
 _LOCAL_CITATIONS_MTIME: float | None = None
+_LOCAL_CITATIONS_MODULE_NAME = "services.local_citations"
+_LOCAL_CITATIONS_PATH = Path(__file__).with_name("local_citations.py")
 
 
 def _local_citations_mtime() -> float | None:
-    path = SHARED_SCRIPT_DIR / "local_citations.py"
     try:
-        return path.stat().st_mtime
+        return _LOCAL_CITATIONS_PATH.stat().st_mtime
     except OSError:
         return None
 
 
 def _get_enrich_citation_line():
-    """Load/reload the shared resolver so long-running API processes pick up fixes."""
+    """Load/reload the resolver so long-running API processes pick up fixes."""
     global _LOCAL_CITATIONS_MODULE, _LOCAL_CITATIONS_MTIME
     try:
         mtime = _local_citations_mtime()
         if _LOCAL_CITATIONS_MODULE is None:
-            _LOCAL_CITATIONS_MODULE = importlib.import_module("local_citations")
+            _LOCAL_CITATIONS_MODULE = importlib.import_module(_LOCAL_CITATIONS_MODULE_NAME)
             _LOCAL_CITATIONS_MTIME = mtime
         elif mtime is not None and _LOCAL_CITATIONS_MTIME is not None and mtime > _LOCAL_CITATIONS_MTIME:
             _LOCAL_CITATIONS_MODULE = importlib.reload(_LOCAL_CITATIONS_MODULE)

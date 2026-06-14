@@ -1,16 +1,19 @@
+import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-sys.path.insert(0, "/home/maoyd/.hermes/profiles/shared/scripts")
 
 from services.citation_links import append_missing_pdf_source_links
-from local_citations import primary_report, resolve_citation_refs
+from services import citation_links
+from services.local_citations import primary_report, resolve_citation_refs
 
 
 SH_BANK_TASK_ID = "fb07089b-9570-4902-bf20-eb38578f2b76"
 KINGFA_TASK_ID = "23658e24-111e-4399-8c0b-e42c41eeb943"
 MIDEA_TASK_ID = "f4dead73-e0de-42b4-b1b7-d8cf217214ee"
+SABIC_TASK_ID = "914d6a5a-9aed-47ab-b4ae-a380a9b95253"
+BASF_TASK_ID = "03690a47-062e-42eb-9ad7-d609a87cf777"
 
 
 def test_report_md_line_uses_markdown_page_anchor():
@@ -33,6 +36,18 @@ def test_report_md_line_uses_markdown_page_anchor():
     assert first_ref["md_line"] == 2428
     assert first_ref["open_pdf_page_url"].endswith(f"/api/pdf_page/{SH_BANK_TASK_ID}/134?format=html")
     assert first_ref["open_source_table_url"].endswith(f"/api/source/{SH_BANK_TASK_ID}/table/90?format=html")
+
+
+def test_citation_postprocessor_uses_repo_local_resolver():
+    citation_links._LOCAL_CITATIONS_MODULE = None
+    citation_links._LOCAL_CITATIONS_MTIME = None
+
+    enrich_citation_line = citation_links._get_enrich_citation_line()
+
+    assert enrich_citation_line is not None
+    assert Path(enrich_citation_line.__code__.co_filename).resolve() == (
+        Path(__file__).resolve().parents[1] / "services" / "local_citations.py"
+    ).resolve()
 
 
 def test_primary_report_prefers_annual_for_shanghai_bank_annual_questions():
@@ -253,3 +268,52 @@ def test_balance_sheet_document_link_citation_is_corrected_to_main_statement_tab
     assert "/api/source/f4dead73-e0de-42b4-b1b7-d8cf217214ee/table/90?format=html" in cleaned
     assert "table/179" not in cleaned
     assert "pdf_page=214" not in cleaned
+
+
+def test_sabic_report_markdown_citations_use_real_pages_and_tables():
+    text = f"""SABIC 人效数据如下。
+
+## 引用来源
+
+[1] source_type=report_markdown, file=companies/GENSABIC-SABIC/reports/2025-annual/report.md, metric=员工总数, period=2025-annual, evidence_id=ev_GENSABIC_2025_annual_000005, task_id={SABIC_TASK_ID}, pdf_page=3, table_index=未返回, md_line=1035。
+[2] source_type=report_markdown, file=companies/GENSABIC-SABIC/reports/2025-annual/report.md, metric=员工福利, period=2025-annual, evidence_id=ev_GENSABIC_2025_annual_000023, task_id={SABIC_TASK_ID}, pdf_page=3, table_index=未返回, md_line=1876。
+[3] source_type=report_markdown, file=companies/GENSABIC-SABIC/reports/2025-annual/report.md, metric=人效KPI, period=2025-annual, evidence_id=ev_GENSABIC_2025_annual_000029, task_id={SABIC_TASK_ID}, pdf_page=3, table_index=未返回, md_line=2967。
+[4] source_type=report_markdown, file=companies/GENSABIC-SABIC/reports/2025-annual/report.md, metric=培训KPI, period=2025-annual, evidence_id=ev_GENSABIC_2025_annual_000051, task_id={SABIC_TASK_ID}, pdf_page=3, table_index=未返回, md_line=3015。
+"""
+
+    cleaned = append_missing_pdf_source_links(text)
+
+    assert "pdf_page=23" in cleaned
+    assert "md_line=1035" in cleaned
+    assert "pdf_page=46" in cleaned
+    assert "table_index=19" in cleaned
+    assert f"/api/source/{SABIC_TASK_ID}/table/19?format=html" in cleaned
+    assert "pdf_page=74" in cleaned
+    assert "table_index=24" in cleaned
+    assert f"/api/source/{SABIC_TASK_ID}/table/24?format=html" in cleaned
+    assert "pdf_page=75" in cleaned
+    assert "table_index=25" in cleaned
+    assert f"/api/source/{SABIC_TASK_ID}/table/25?format=html" in cleaned
+    assert re.search(r"\bpdf_page=3(?:\b|[，,])", cleaned) is None
+
+
+def test_report_markdown_citation_treats_out_of_range_page_as_possible_line_anchor():
+    text = f"""BASF 净利润溯源。
+
+## 引用来源
+
+[4] source_type=wiki_evidence, file=reports/2025-annual/report.md, metric=净利润, period=2025-annual, task_id={BASF_TASK_ID}, pdf_page=2437, table_index=未返回, md_line=4634
+"""
+
+    cleaned = append_missing_pdf_source_links(text)
+
+    assert "source_type=wiki_evidence" in cleaned
+    assert "file=reports/2025-annual/report.md" in cleaned
+    assert "pdf_page=107" in cleaned
+    assert "table_index=70" in cleaned
+    assert "md_line=2437" in cleaned
+    assert f"/api/pdf_page/{BASF_TASK_ID}/107?format=html" in cleaned
+    assert f"/api/source/{BASF_TASK_ID}/page/107?format=html" in cleaned
+    assert f"/api/source/{BASF_TASK_ID}/table/70?format=html" in cleaned
+    assert "pdf_page=2437" not in cleaned
+    assert f"/api/pdf_page/{BASF_TASK_ID}/2437" not in cleaned

@@ -72,7 +72,7 @@ assistant 在回答任何涉及财报事实、财务指标、经营判断、风�
 
 5. **PDF 页码与可打开链接（强制）**：
    - 优先使用 `evidence/evidence_index.json` 中的 `pdf_page_number`、`table_index`、`md_line`、`task_id`、`open_pdf_page_url`、`open_source_page_url`、`open_source_table_url`。
-   - 引用出现 `未返回`、只有 `table_index`、或只有 `wiki_metrics/wiki_evidence/wiki_analysis/wiki_semantic` 文件线索时，必须按 `/home/maoyd/.hermes/profiles/shared/scripts/local_citations.py` 的回溯路径补全：`company.json -> task_id/report_id -> metrics/evidence/semantic -> reports/<report_id>/document_full.json/pdf_refs.json -> pdf_page/table/md_line`。
+   - 引用出现 `未返回`、只有 `table_index`、或只有 `wiki_metrics/wiki_evidence/wiki_analysis/wiki_semantic` 文件线索时，必须按仓内 `apps/api-gateway/services/local_citations.py` 的回溯路径补全：`company.json -> task_id/report_id -> metrics/evidence/semantic -> reports/<report_id>/document_full.json/pdf_refs.json -> pdf_page/table/md_line`。
    - 纯 `report.md` 原文引用以 `md_line` 附近向上最近的 `[PDF_PAGE: n]` 作为 Markdown 到 PDF 的权威页码锚点；结构化证据来自 `metrics/*.json`、`evidence/*.json`、`semantic/document_links.json` 或 `semantic/note_links.json` 时，优先使用结构化记录自带的 `pdf_page_number` 和 `table_index`。
    - 表格跨页或页码标记轻微漂移时，邻近页差异可接受；但必须保留 `table_index` 和 `/api/source/{task_id}/table/{table_index}` 表格入口。若结构化页码与 `report.md` 锚点不同，标注 `pdf_page_conflict`、`table_pdf_page` 或 `table_index_conflict`，不得把 fallback 页码伪装成结构化来源页。
    - PostgreSQL 是增强和交叉校验来源，不是本地 wiki 已有证据时的唯一来源。

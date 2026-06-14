@@ -19,11 +19,12 @@ from typing import Any
 from urllib.parse import urlsplit
 
 
-SHARED_SCRIPT_DIR = Path("/home/maoyd/.hermes/profiles/shared/scripts")
-if str(SHARED_SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(SHARED_SCRIPT_DIR))
+REPO_ROOT = Path(__file__).resolve().parents[4]
+API_GATEWAY_DIR = REPO_ROOT / "apps" / "api-gateway"
+if str(API_GATEWAY_DIR) not in sys.path:
+    sys.path.insert(0, str(API_GATEWAY_DIR))
 
-from local_citations import find_company_dir_from_text, resolve_table_refs  # type: ignore  # noqa: E402
+from services.local_citations import find_company_dir_from_text, resolve_table_refs  # type: ignore  # noqa: E402
 
 
 TASK_RE = re.compile(r"\btask_id=([0-9a-fA-F-]{32,36})\b")

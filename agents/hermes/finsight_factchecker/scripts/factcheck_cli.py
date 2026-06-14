@@ -19,13 +19,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 scripts_dir = Path(__file__).parent
 sys.path.insert(0, str(scripts_dir))
-shared_scripts_dir = Path("/home/maoyd/.hermes/profiles/shared/scripts")
-if str(shared_scripts_dir) not in sys.path:
-    sys.path.insert(0, str(shared_scripts_dir))
-# Legacy fallback: tracking scripts still ship a re-export shim.
-tracking_scripts_dir = Path("/home/maoyd/wiki/tracking/scripts")
-if str(tracking_scripts_dir) not in sys.path:
-    sys.path.append(str(tracking_scripts_dir))
+REPO_ROOT = Path(__file__).resolve().parents[4]
+API_GATEWAY_DIR = REPO_ROOT / "apps" / "api-gateway"
+if str(API_GATEWAY_DIR) not in sys.path:
+    sys.path.insert(0, str(API_GATEWAY_DIR))
 
 try:
     from wiki_data_accessor import WikiDataAccessor
@@ -34,7 +31,7 @@ except ImportError:
     sys.exit(1)
 
 try:
-    from local_citations import collect_company_evidence_refs
+    from services.local_citations import collect_company_evidence_refs
 except Exception:
     collect_company_evidence_refs = None
 

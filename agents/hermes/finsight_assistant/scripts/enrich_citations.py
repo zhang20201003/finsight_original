@@ -20,9 +20,12 @@ import sys
 import re
 from pathlib import Path
 
-# 将 shared scripts 加入路径
-sys.path.insert(0, str(Path("/home/maoyd/.hermes/profiles/shared/scripts")))
-from local_citations import (
+REPO_ROOT = Path(__file__).resolve().parents[4]
+API_GATEWAY_DIR = REPO_ROOT / "apps" / "api-gateway"
+if str(API_GATEWAY_DIR) not in sys.path:
+    sys.path.insert(0, str(API_GATEWAY_DIR))
+
+from services.local_citations import (
     find_company_dir_from_text,
     enrich_citation_line,
     resolve_citation_refs,
