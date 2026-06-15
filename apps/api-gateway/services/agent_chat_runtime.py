@@ -168,10 +168,21 @@ CHAT_OUTPUT_CONTRACT = (
     "- 除非用户明确要求一段式回复，问答默认优先使用 Markdown 列表、紧凑小表格或短分节展示，不要整段纯文字堆叠。\n"
     "- 默认报告期口径：当前已入库 Wiki 财报默认按 `2025-annual` / 2025 年年度报告处理；除非用户明确指定其他年份，或证据文件实际返回其他报告期，不要在默认回答、功能介绍或提问示例中使用 2023/2024 作为默认年份。\n"
     "- 财报问答建议结构：先给 `## 结论` 列表，再给 `## 依据/数据` 列表或表格，最后保留 `## 引用来源`。\n"
+    "- 财报事实问答中，正文出现的主要数值、比例、金额、员工数、销量、市占率或派生指标，必须在唯一的 `## 引用来源` 中逐项映射到 PDF 页、表格/文本块和来源链接，不要另起 `主要数据溯源补充`、`主要数据引用来源` 等重复章节。\n"
     "- 图片识别、按钮文本、键盘符号、单位和普通指标名一律使用普通文本；不要用 `$...$` 包裹。仅在用户明确要求公式或 LaTeX 时才输出 LaTeX 分隔符。\n"
     "- 涉及数据表证据时，引用行必须保留 `table_index` 或表格来源链接，便于前端展示可打开表格入口。\n"
     "- `## 引用来源` 内的 `source_type/file/task_id/pdf_page/table_index/md_line` 字段必须保持机器可解析，不要改写成散文。\n"
 )
+AUTO_EVIDENCE_SECTION_TITLES = {
+    "主要数据溯源",
+    "主要数据溯源补充",
+    "财务指标溯源补充",
+    "主要数据引用来源",
+    "指标级引用来源",
+    "底稿引用",
+    "全文兜底引用",
+    "PostgreSQL 引用",
+}
 GENERAL_ASSISTANT_CONTEXT = (
     "当前用户是在询问智能体自身简介、能力范围、使用方式或提问示例。"
     "这是 profile 元信息请求，不是公司分析、公司跟踪或 Wiki 公司目录查询任务。"
@@ -3936,11 +3947,127 @@ def _is_runtime_status_reply(reply: str) -> bool:
     return any(text.startswith(prefix) for prefix in RUNTIME_STATUS_PREFIXES)
 
 
+def _markdown_heading(line: str) -> tuple[int, str] | None:
+    match = re.match(r"^\s{0,3}(#{1,6})\s+(.+?)\s*$", line or "")
+    if not match:
+        return None
+    title = match.group(2).strip().rstrip("#").strip()
+    return len(match.group(1)), title
+
+
+def _is_reference_line(line: str) -> bool:
+    text = (line or "").strip()
+    return (
+        "source_type=" in text
+        and "task_id=" in text
+        and ("pdf_page=" in text or "pdf_page_number=" in text)
+        and "table_index=" in text
+        and not text.startswith("|")
+    )
+
+
+def _extract_reference_lines(lines: list[str] | str) -> list[str]:
+    source_lines = lines.splitlines() if isinstance(lines, str) else lines
+    return [line.strip() for line in source_lines if _is_reference_line(line)]
+
+
+def _source_field_value(line: str, field: str) -> str:
+    match = re.search(rf"{re.escape(field)}=([^,，\]\)\n]+)", line or "")
+    return match.group(1).strip().strip("。；;") if match else ""
+
+
+def _source_reference_key(line: str) -> tuple[str, str, str, str] | tuple[str]:
+    task_id = _source_field_value(line, "task_id")
+    pdf_page = _source_field_value(line, "pdf_page") or _source_field_value(line, "pdf_page_number")
+    table_index = _source_field_value(line, "table_index")
+    md_line = _source_field_value(line, "md_line") or _source_field_value(line, "markdown_line")
+    if task_id or pdf_page or table_index or md_line:
+        return (task_id, pdf_page, table_index, md_line)
+    return (re.sub(r"\s+", " ", line or "").strip(),)
+
+
+def _strip_auto_evidence_sections(markdown: str) -> tuple[str, list[str]]:
+    lines = (markdown or "").splitlines()
+    kept: list[str] = []
+    refs: list[str] = []
+    index = 0
+    while index < len(lines):
+        heading = _markdown_heading(lines[index])
+        if heading and heading[1] in AUTO_EVIDENCE_SECTION_TITLES:
+            level = heading[0]
+            skipped: list[str] = []
+            index += 1
+            while index < len(lines):
+                next_heading = _markdown_heading(lines[index])
+                if next_heading and next_heading[0] <= level:
+                    break
+                skipped.append(lines[index])
+                index += 1
+            refs.extend(_extract_reference_lines(skipped))
+            while kept and not kept[-1].strip():
+                kept.pop()
+            continue
+        kept.append(lines[index])
+        index += 1
+    return "\n".join(kept).strip(), refs
+
+
+def _merge_refs_into_reference_section(markdown: str, refs: list[str]) -> str:
+    body = (markdown or "").strip()
+    existing_keys = {_source_reference_key(line) for line in _extract_reference_lines(body)}
+    unique_refs: list[str] = []
+    seen = set(existing_keys)
+    for ref in refs:
+        if not _is_reference_line(ref):
+            continue
+        key = _source_reference_key(ref)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique_refs.append(ref.strip())
+    if not unique_refs:
+        return body
+
+    lines = body.splitlines() if body else []
+    citation_index: int | None = None
+    citation_level = 2
+    for idx, line in enumerate(lines):
+        heading = _markdown_heading(line)
+        if heading and heading[1] == "引用来源":
+            citation_index = idx
+            citation_level = heading[0]
+            break
+
+    if citation_index is None:
+        prefix = f"{body.rstrip()}\n\n" if body else ""
+        return f"{prefix}## 引用来源\n" + "\n".join(unique_refs)
+
+    insert_at = len(lines)
+    for idx in range(citation_index + 1, len(lines)):
+        heading = _markdown_heading(lines[idx])
+        if heading and heading[0] <= citation_level:
+            insert_at = idx
+            break
+
+    insert_lines: list[str] = []
+    if insert_at > 0 and lines[insert_at - 1].strip():
+        insert_lines.append("")
+    insert_lines.extend(unique_refs)
+    if insert_at < len(lines):
+        insert_lines.append("")
+    return "\n".join(lines[:insert_at] + insert_lines + lines[insert_at:]).strip()
+
+
+def normalize_auto_evidence_sections(reply: str) -> str:
+    body, refs = _strip_auto_evidence_sections(reply or "")
+    return _merge_refs_into_reference_section(body, refs)
+
+
 def build_financial_evidence_fallback_reply(message: str, context: Any | None = None) -> str | None:
     """Return deterministic evidence when a model skips required citations."""
     three_statement_context = build_three_statement_core_context(message, context)
     if three_statement_context:
-        return (
+        return normalize_auto_evidence_sections(
             "## 证据校验\n"
             "- 模型本轮输出缺少可解析的本地 Wiki 三大表证据引用，后端已阻断该事实答案。\n"
             "- 以下返回后端确定性解析出的三大表核心底稿；需要润色或解释时，应基于这些来源继续组织语言。\n\n"
@@ -3955,7 +4082,7 @@ def build_financial_evidence_fallback_reply(message: str, context: Any | None = 
             except Exception:
                 body = None
             if body:
-                return (
+                return normalize_auto_evidence_sections(
                     "## 证据校验\n"
                     "- 模型本轮输出缺少可解析的本地 Wiki 证据引用，后端已阻断该事实答案。\n"
                     "- 以下返回后端确定性解析出的主表证据；需要解释或评价时，应基于这些来源继续分析。\n\n"
@@ -3970,7 +4097,7 @@ def build_financial_evidence_fallback_reply(message: str, context: Any | None = 
             except Exception:
                 body = None
             if body:
-                return (
+                return normalize_auto_evidence_sections(
                     "## 证据校验\n"
                     "- 模型本轮输出缺少可解析的本地 Wiki 证据引用，后端已阻断该事实答案。\n"
                     "- 以下返回后端确定性解析出的附注证据；需要解释或评价时，应基于这些来源继续分析。\n\n"
@@ -3978,7 +4105,7 @@ def build_financial_evidence_fallback_reply(message: str, context: Any | None = 
                 )
     wiki_fulltext_context = build_wiki_fulltext_fallback_context(message, context)
     if wiki_fulltext_context:
-        return (
+        return normalize_auto_evidence_sections(
             "## 证据校验\n"
             "- 模型本轮输出缺少可解析的结构化 Wiki 证据引用；后端已改用完整年报 Markdown 和完整 document_full.json 兜底检索。\n"
             "- 以下返回后端确定性检索出的原文证据；需要解释或评价时，应基于这些来源继续分析。\n\n"
@@ -3986,7 +4113,7 @@ def build_financial_evidence_fallback_reply(message: str, context: Any | None = 
         )
     postgres_context = build_postgres_fallback_context(message, context)
     if postgres_context:
-        return (
+        return normalize_auto_evidence_sections(
             "## 证据校验\n"
             "- 模型本轮输出缺少可解析的本地 Wiki 证据引用，且 Wiki 确定性解析未返回足够证据。\n"
             "- 以下返回后端只读查询 PostgreSQL `pdf2md` 得到的补充证据；需要解释或评价时，应基于这些来源继续分析。\n\n"
@@ -4003,7 +4130,10 @@ def enforce_financial_evidence_contract(
     """Do not let financial fact answers enter history without structured evidence."""
     if not _needs_financial_evidence_contract(message, context):
         return reply
-    if _is_runtime_status_reply(reply) or _has_structured_evidence_trace(reply):
+    if _is_runtime_status_reply(reply):
+        return reply
+    reply = normalize_auto_evidence_sections(reply)
+    if _has_structured_evidence_trace(reply):
         return reply
     fallback = build_financial_evidence_fallback_reply(message, context)
     return fallback or reply

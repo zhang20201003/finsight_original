@@ -202,9 +202,11 @@ def test_financial_evidence_guard_replaces_uncited_financial_reply():
     )
 
     assert "## 证据校验" in reply
-    assert "华域视觉科技(上海)有限公司" in reply
+    assert "## 引用来源" in reply
     assert "source_type=wiki_document_links" in reply
     assert "table_index=165" in reply
+    assert "## 主要数据溯源补充" not in reply
+    assert "## 主要数据引用来源" not in reply
 
 
 def test_financial_evidence_guard_keeps_structured_evidence_reply():
@@ -215,6 +217,35 @@ def test_financial_evidence_guard_keeps_structured_evidence_reply():
     )
 
     assert runtime.enforce_financial_evidence_contract("查询一下上汽集团的商誉构成", None, cited) == cited
+
+
+def test_financial_evidence_guard_dedupes_existing_complete_citations():
+    cited = (
+        "## 结论\n"
+        "- 商誉账面原值和减值准备如下。\n\n"
+        "## 引用来源\n"
+        "[1] source_type=wiki_document_links, file=semantic/document_links.json, metric=(1).商誉账面原值, "
+        "task_id=7dbc35a7-7626-4e81-810e-5dbb764434e0, pdf_page=137, table_index=165, md_line=4186。\n"
+        "[2] source_type=wiki_document_links, file=semantic/document_links.json, metric=(2).商誉减值准备, "
+        "task_id=7dbc35a7-7626-4e81-810e-5dbb764434e0, pdf_page=137, table_index=166, md_line=4196。\n\n"
+        "## 主要数据溯源补充\n"
+        "| 明细表 | 口径 | 来源 |\n"
+        "| --- | --- | --- |\n"
+        "| (1).商誉账面原值 | 单位=元 | task_id=7dbc35a7-7626-4e81-810e-5dbb764434e0, pdf_page=137, table_index=165, md_line=4186 |\n\n"
+        "## 主要数据引用来源\n"
+        "[D1] source_type=wiki_document_links, file=semantic/document_links.json, metric=(1).商誉账面原值, "
+        "task_id=7dbc35a7-7626-4e81-810e-5dbb764434e0, pdf_page=137, table_index=165, md_line=4186。\n"
+        "[D2] source_type=wiki_document_links, file=semantic/document_links.json, metric=(2).商誉减值准备, "
+        "task_id=7dbc35a7-7626-4e81-810e-5dbb764434e0, pdf_page=137, table_index=166, md_line=4196。"
+    )
+
+    reply = runtime.enforce_financial_evidence_contract("分析一下上汽集团的商誉", None, cited)
+
+    assert reply.count("## 引用来源") == 1
+    assert "## 主要数据溯源补充" not in reply
+    assert "## 主要数据引用来源" not in reply
+    assert reply.count("table_index=165") == 1
+    assert reply.count("table_index=166") == 1
 
 
 def test_direct_note_detail_reply_prioritizes_specific_intent_tables():
