@@ -35,6 +35,7 @@ ROLE_PERMISSIONS = {
         "cost.view",
     ],
     UserRole.ADMIN: [
+        "system.config",
         "user.manage",
         "report.create", "report.edit", "report.delete", "report.view", "report.review",
         "company.create", "company.edit", "company.view",
@@ -66,6 +67,10 @@ class User(SQLModel, table=True):
     hashed_password: str = Field(max_length=255)
     full_name: str = Field(max_length=100)
     role: UserRole = Field(default=UserRole.VIEWER)
+    approval_status: str = Field(default="approved", max_length=20, index=True)
+    approval_note: Optional[str] = Field(default=None, max_length=500)
+    approved_by: Optional[int] = Field(default=None, index=True)
+    approved_at: Optional[datetime] = None
     is_active: bool = Field(default=True)
     created_at: datetime = Field(default_factory=datetime.utcnow)
     last_login: Optional[datetime] = None
@@ -311,6 +316,16 @@ class UserUpdate(BaseModel):
     email: Optional[EmailStr] = None
     full_name: Optional[str] = None
     role: Optional[UserRole] = None
+    approval_status: Optional[str] = None
+    approval_note: Optional[str] = None
+    is_active: Optional[bool] = None
+
+
+class UserBatchUpdate(BaseModel):
+    user_ids: List[int]
+    role: Optional[UserRole] = None
+    approval_status: Optional[str] = None
+    approval_note: Optional[str] = None
     is_active: Optional[bool] = None
 
 

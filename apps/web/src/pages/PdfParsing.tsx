@@ -4,6 +4,7 @@ import { Brain, CheckCircle2, Copy, Database, Download, ExternalLink, FileText, 
 import { copyText } from '../lib/clipboard'
 
 const PDF_API = '/pdfapi'
+const PARSE_PAGE_IDLE_DELAY_MS = 1800
 
 /* ── Types ── */
 interface LogEntry { time: string; level: string; message: string }
@@ -33,6 +34,28 @@ function isMobileParseViewport() {
   if (typeof window === 'undefined') return false
   const ua = window.navigator.userAgent || ''
   return window.matchMedia('(max-width: 767px), (pointer: coarse)').matches || /MicroMessenger|Mobi|Android|iPhone|iPad/i.test(ua)
+}
+
+function scheduleParseIdleWork(callback: () => void) {
+  if (typeof window === 'undefined') return () => {}
+  let cancelled = false
+  let idleId = 0
+  const timerId = window.setTimeout(() => {
+    if (cancelled) return
+    if ('requestIdleCallback' in window) {
+      idleId = window.requestIdleCallback(() => {
+        if (!cancelled) callback()
+      }, { timeout: 1800 })
+    } else {
+      callback()
+    }
+  }, PARSE_PAGE_IDLE_DELAY_MS)
+
+  return () => {
+    cancelled = true
+    window.clearTimeout(timerId)
+    if (idleId && 'cancelIdleCallback' in window) window.cancelIdleCallback(idleId)
+  }
 }
 
 async function readJsonResponse<T = any>(response: Response): Promise<T> {
@@ -640,9 +663,13 @@ export default function PdfParsing() {
   }, [])
 
   useEffect(()=>{
-    checkHealth(); loadTasks(); loadDownloadedReports('')
+    checkHealth()
+    const cancelIdleLoad = scheduleParseIdleWork(() => {
+      loadTasks({ autoResume: false })
+      loadDownloadedReports('')
+    })
     const h = setInterval(checkHealth, 10000)
-    return ()=>{ clearInterval(h); if(pollRef.current) clearInterval(pollRef.current); if(uploadRef.current) clearInterval(uploadRef.current) }
+    return ()=>{ cancelIdleLoad(); clearInterval(h); if(pollRef.current) clearInterval(pollRef.current); if(uploadRef.current) clearInterval(uploadRef.current) }
   },[loadDownloadedReports])
 
   useEffect(() => {
@@ -675,12 +702,13 @@ export default function PdfParsing() {
     } catch { setHealth(null) }
   }
 
-  async function loadTasks() {
+  async function loadTasks(options: { autoResume?: boolean } = {}) {
+    const autoResume = options.autoResume !== false
     try {
-      const r = await fetch(`${PDF_API}/tasks`)
+      const r = await fetch('/api/pdf/tasks')
       const d = await r.json()
       setTasks(d.tasks||[])
-      if(!taskIdRef.current && d.tasks?.length) {
+      if(autoResume && !taskIdRef.current && d.tasks?.length) {
         const latest = d.tasks.find((t:any)=>t.markdown_ready&&['completed','success','done','finished'].includes(t.status))
           || d.tasks.find((t:any)=>['processing','pending','submitted','submitting'].includes(t.status))
           || d.tasks.find((t:any)=>t.status==='queued')
@@ -699,10 +727,19 @@ export default function PdfParsing() {
     return new File([blob], report.filename, { type: blob.type || 'application/pdf', lastModified: Number.isFinite(lastModified) ? lastModified : Date.now() })
   }
 
+  async function linkDownloadedReport(report: DownloadedPdf) {
+    await fetch('/api/workspace/downloads/link', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({relativePath: report.relativePath}),
+    }).catch(() => null)
+  }
+
   async function selectDownloadedReport(report: DownloadedPdf) {
     setDownloadedBusyPath(report.relativePath)
     setError(null)
     try {
+      await linkDownloadedReport(report)
       const file = await downloadedReportToFile(report)
       setSelectedFiles([file])
       showToast('已选择已下载财报')
@@ -717,6 +754,7 @@ export default function PdfParsing() {
     setDownloadedBusyPath(report.relativePath)
     setError(null)
     try {
+      await linkDownloadedReport(report)
       const file = await downloadedReportToFile(report)
       await startConvertWithFiles([file])
     } catch(e) {
@@ -749,7 +787,7 @@ export default function PdfParsing() {
     form.append('formula_enable',formula?'true':'false'); form.append('table_enable',table?'true':'false')
 
     try {
-      const r = await fetch(`${PDF_API}/upload`,{method:'POST',body:form})
+      const r = await fetch(`/api/pdf/upload`,{method:'POST',body:form})
       clearInterval(uploadRef.current!)
       const d = await r.json()
       if(!r.ok) {
@@ -767,7 +805,7 @@ export default function PdfParsing() {
           }
           throw new Error(d.message || '该文件已存在解析任务，请勿重复解析')
         }
-        throw new Error(d.message||d.error||'上传失败')
+        throw new Error(d.message||d.error||d.detail?.message||'上传失败')
       }
       taskIdRef.current = d.task_id
       setUploadPct(100); setUploadStatusText('批量入队完成'); setUploadBadge({cls:'completed',text:'已完成'})

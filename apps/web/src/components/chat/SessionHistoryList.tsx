@@ -6,6 +6,8 @@ import { formatChatSessionTime } from '../../lib/chatTime'
 interface SessionHistoryListProps {
   sessions: ChatSessionSummary[]
   compact?: boolean
+  loading?: boolean
+  loaded?: boolean
   onSelect: (sessionId: string) => void | Promise<void>
   onClose?: () => void
 }
@@ -13,9 +15,15 @@ interface SessionHistoryListProps {
 export default function SessionHistoryList({
   sessions,
   compact = false,
+  loading = false,
+  loaded = true,
   onSelect,
   onClose,
 }: SessionHistoryListProps) {
+  const visibleSessions = sessions.filter(
+    (session) => Number(session.message_count || 0) > 0 && Boolean(session.title?.trim() || session.preview?.trim())
+  )
+
   return (
     <div className="border-b border-border bg-bg/80 px-3 py-3">
       <div className="mb-2 flex items-center justify-between">
@@ -31,12 +39,16 @@ export default function SessionHistoryList({
         )}
       </div>
       <div className={`${compact ? 'max-h-44' : 'max-h-64'} space-y-2 overflow-y-auto pr-1`}>
-        {sessions.length === 0 ? (
+        {loading && visibleSessions.length === 0 ? (
           <div className="rounded-lg border border-dashed border-border bg-card px-3 py-3 text-xs font-medium text-text-muted">
-            暂无历史会话
+            正在加载历史会话...
+          </div>
+        ) : visibleSessions.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-border bg-card px-3 py-3 text-xs font-medium text-text-muted">
+            {loaded ? '暂无历史会话' : '历史会话加载失败，请稍后重试'}
           </div>
         ) : (
-          sessions.map((session) => (
+          visibleSessions.map((session) => (
             <button
               key={session.session_id}
               onClick={() => onSelect(session.session_id)}

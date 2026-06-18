@@ -2113,10 +2113,6 @@ def enrich_citation_line(line: str, context_text: str, wiki_base: Path = WIKI_BA
     if not _should_resolve_citation_line(line):
         return line
 
-    company_dir = find_company_dir_from_text(context_text, wiki_base)
-    if not company_dir:
-        return line
-
     source_match = re.search(r"source_type=([^,，]+)", line)
     file_match = re.search(r"file=([^,，]+)", line)
     metric_match = re.search(r"metric=([^,，]+)", line)
@@ -2132,6 +2128,14 @@ def enrich_citation_line(line: str, context_text: str, wiki_base: Path = WIKI_BA
     evidence_id = evidence_match.group(1).strip() if evidence_match else ""
     task_id = task_match.group(1).strip() if task_match else ""
     table_text = table_match.group(1).strip() if table_match else ""
+
+    company_dir = _company_task_index(wiki_base).get(task_id) if task_id else None
+    if not company_dir:
+        company_dir = find_company_dir_from_text(line, wiki_base)
+    if not company_dir:
+        company_dir = find_company_dir_from_text(context_text, wiki_base)
+    if not company_dir:
+        return line
 
     refs: list[dict[str, Any]] = []
     line_match = re.search(r"\bmd_line=([^,，\n]+)", line)

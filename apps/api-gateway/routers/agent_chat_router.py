@@ -14,6 +14,7 @@ from models import ChatMessage
 from schemas import ChatRequest, ChatResponse
 from services.agent_chat_runtime import (
     HISTORY_LIMIT,
+    chat_message_has_visible_payload,
     chat_history_response,
     collect_chat_reply,
     get_active_run_snapshot,
@@ -90,7 +91,13 @@ def create_agent_chat_router(config: AgentChatRouterConfig) -> AgentChatRouterBu
     ):
         control_reply = maybe_handle_model_control(req.message, config.profile)
         if control_reply:
-            await save_message(async_session, "user", req.display_message or req.message, state.session_id)
+            await save_message(
+                async_session,
+                "user",
+                req.display_message or req.message,
+                state.session_id,
+                attachments=req.attachments,
+            )
             await save_message(async_session, "assistant", control_reply, state.session_id)
             return ChatResponse(reply=control_reply, new_achievements=[])
 
@@ -114,7 +121,13 @@ def create_agent_chat_router(config: AgentChatRouterConfig) -> AgentChatRouterBu
         async def event_generator() -> AsyncGenerator[dict, None]:
             control_reply = maybe_handle_model_control(req.message, config.profile)
             if control_reply:
-                await save_message(async_session, "user", req.display_message or req.message, state.session_id)
+                await save_message(
+                    async_session,
+                    "user",
+                    req.display_message or req.message,
+                    state.session_id,
+                    attachments=req.attachments,
+                )
                 await save_message(async_session, "assistant", control_reply, state.session_id)
                 yield {
                     "event": "delta",
@@ -122,7 +135,7 @@ def create_agent_chat_router(config: AgentChatRouterConfig) -> AgentChatRouterBu
                 }
                 yield {
                     "event": "done",
-                    "data": json.dumps({"new_achievements": []}, ensure_ascii=False),
+                    "data": json.dumps({"new_achievements": [], "content": control_reply}, ensure_ascii=False),
                 }
                 return
 
@@ -174,6 +187,8 @@ def create_agent_chat_router(config: AgentChatRouterConfig) -> AgentChatRouterBu
         )
         sessions: dict[str, dict] = {}
         for message in result.all():
+            if not chat_message_has_visible_payload(message):
+                continue
             item = sessions.setdefault(
                 message.session_id,
                 {
@@ -192,18 +207,6 @@ def create_agent_chat_router(config: AgentChatRouterConfig) -> AgentChatRouterBu
             if not item["title"] and message.role == "user":
                 item["title"] = message.content[:48]
 
-        sessions.setdefault(
-            state.session_id,
-            {
-                "session_id": state.session_id,
-                "title": "当前空会话",
-                "preview": "",
-                "message_count": 0,
-                "first_message_at": None,
-                "last_message_at": None,
-                "current": True,
-            },
-        )
         for item in sessions.values():
             item["title"] = item["title"] or item["preview"] or "未命名会话"
             item["current"] = item["session_id"] == state.session_id

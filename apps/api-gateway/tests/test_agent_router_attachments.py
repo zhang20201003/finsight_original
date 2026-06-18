@@ -1,21 +1,28 @@
 import inspect
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+from datetime import datetime
 
 import anyio
+from sqlalchemy.ext.asyncio import create_async_engine
+from sqlmodel import SQLModel
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from routers import agent_chat_router
-from routers import analysis, factchecker, legal, tracking_agent
+from models import ChatMessage
+from routers import agent_chat_router, agent_user_router, chat
+from routers.agent_user_router import SpecialistAgentConfig, create_specialist_agent_router
+from services.auth_service import User, UserRole
 from schemas import ChatAttachment, ChatRequest
 
 
 ROUTERS = [
-    (analysis, analysis.analysis_chat, "analysis"),
-    (factchecker, factchecker.factchecker_chat, "factchecker"),
-    (tracking_agent, tracking_agent.tracking_agent_chat, "tracking"),
-    (legal, legal.legal_chat, "legal"),
+    (create_specialist_agent_router(SpecialistAgentConfig(prefix="/analysis", tag="analysis", profile="analysis")), "analysis"),
+    (create_specialist_agent_router(SpecialistAgentConfig(prefix="/factchecker", tag="factchecker", profile="factchecker")), "factchecker"),
+    (create_specialist_agent_router(SpecialistAgentConfig(prefix="/tracking", tag="tracking", profile="tracking")), "tracking"),
+    (create_specialist_agent_router(SpecialistAgentConfig(prefix="/legal", tag="legal", profile="legal")), "legal"),
 ]
 
 
@@ -38,7 +45,7 @@ def _sample_request() -> ChatRequest:
 
 
 def test_specialized_agent_chat_routes_forward_attachments(monkeypatch):
-    async def run_case(module, handler, expected_profile):
+    async def run_case(router_bundle, expected_profile):
         captured = {}
 
         async def fake_collect_chat_reply(message, async_session, **kwargs):
@@ -47,11 +54,26 @@ def test_specialized_agent_chat_routes_forward_attachments(monkeypatch):
             captured.update(kwargs)
             return "ok"
 
-        monkeypatch.setattr(agent_chat_router, "maybe_handle_model_control", lambda message, profile: None)
-        monkeypatch.setattr(agent_chat_router, "collect_chat_reply", fake_collect_chat_reply)
+        monkeypatch.setattr(agent_user_router, "maybe_handle_model_control", lambda message, profile: None)
+        monkeypatch.setattr(agent_user_router, "collect_chat_reply", fake_collect_chat_reply)
+        monkeypatch.setattr(agent_user_router, "enforce_quota_or_429", lambda *args, **kwargs: (0, None))
+        monkeypatch.setattr(agent_user_router, "record_usage", lambda *args, **kwargs: None)
 
         session = object()
-        response = await handler(_sample_request(), async_session=session)
+        current_user = User(
+            id=1,
+            username="tester",
+            email="tester@example.com",
+            hashed_password="x",
+            full_name="Tester",
+            role=UserRole.VIEWER,
+        )
+        response = await router_bundle.routes[0].endpoint(
+            _sample_request(),
+            current_user=current_user,
+            async_session=session,
+            sync_session=SimpleNamespace(),
+        )
 
         assert response.reply == "ok"
         assert captured["message"] == "请分析附件"
@@ -61,13 +83,13 @@ def test_specialized_agent_chat_routes_forward_attachments(monkeypatch):
         assert len(captured["attachments"]) == 1
         assert captured["attachments"][0].filename == "sample.md"
 
-    for module, handler, expected_profile in ROUTERS:
-        anyio.run(run_case, module, handler, expected_profile)
+    for router_bundle, expected_profile in ROUTERS:
+        anyio.run(run_case, router_bundle, expected_profile)
 
 
 def test_specialized_agent_stream_routes_forward_attachments_in_source():
-    source = inspect.getsource(agent_chat_router.create_agent_chat_router)
-    assert source.count("attachments=req.attachments") == 2
+    source = inspect.getsource(agent_user_router.create_specialist_agent_router)
+    assert source.count("attachments=req.attachments") >= 2
 
 
 def test_agent_router_session_id_callback_runs_for_created_session():
@@ -89,3 +111,165 @@ def test_agent_router_session_id_callback_runs_for_created_session():
     assert created["created"] is True
     assert created["session_id"].startswith("finsight-demo-")
     assert session_updates == [created["session_id"]]
+
+
+class _EmptySessionManager:
+    def list_user_sessions(self, *args, **kwargs):
+        return []
+
+    def get_current_session_id(self, *args, **kwargs):
+        return None
+
+
+class _SessionManagerWithEmptyCurrent:
+    def list_user_sessions(self, *args, **kwargs):
+        return [
+            {
+                "session_id": "user-7-analysis-empty",
+                "user_id": "7",
+                "profile": "analysis",
+                "message_count": 0,
+                "created_at": "2026-06-16T10:00:00",
+                "updated_at": "2026-06-16T10:00:00",
+            }
+        ]
+
+    def get_current_session_id(self, *args, **kwargs):
+        return "user-7-analysis-empty"
+
+
+async def _with_temp_chat_session(tmp_path, callback):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'chat_sessions.db'}")
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(SQLModel.metadata.create_all)
+        async with AsyncSession(engine) as session:
+            await callback(session)
+    finally:
+        await engine.dispose()
+
+
+def test_specialized_agent_sessions_include_db_history_without_redis(monkeypatch, tmp_path):
+    async def run_case(async_session):
+        monkeypatch.setattr(agent_user_router, "get_session_manager", lambda: _EmptySessionManager())
+        current_user = User(
+            id=7,
+            username="analyst",
+            email="analyst@example.com",
+            hashed_password="x",
+            full_name="Analyst",
+            role=UserRole.ANALYST,
+        )
+        session_id = "user-7-analysis-dbonly"
+        async_session.add(
+            ChatMessage(
+                session_id=session_id,
+                role="user",
+                content="请分析上汽集团现金流",
+                created_at=datetime(2026, 6, 15, 10, 0, 0),
+            )
+        )
+        async_session.add(
+            ChatMessage(
+                session_id=session_id,
+                role="assistant",
+                content="现金流质量需要结合经营现金流和利润匹配度。",
+                created_at=datetime(2026, 6, 15, 10, 1, 0),
+            )
+        )
+        await async_session.commit()
+
+        router = create_specialist_agent_router(
+            SpecialistAgentConfig(prefix="/analysis", tag="analysis", profile="analysis")
+        )
+        endpoint = next(route.endpoint for route in router.routes if route.path.endswith("/chat/sessions"))
+        payload = await endpoint(limit=100, current_user=current_user, async_session=async_session)
+
+        assert payload["sessions"] == [
+            {
+                "session_id": session_id,
+                "title": "请分析上汽集团现金流",
+                "preview": "现金流质量需要结合经营现金流和利润匹配度。",
+                "message_count": 2,
+                "first_message_at": datetime(2026, 6, 15, 10, 0, 0),
+                "last_message_at": datetime(2026, 6, 15, 10, 1, 0),
+                "current": False,
+            }
+        ]
+
+    anyio.run(_with_temp_chat_session, tmp_path, run_case)
+
+
+def test_specialized_agent_sessions_hide_empty_current_shell(monkeypatch, tmp_path):
+    async def run_case(async_session):
+        monkeypatch.setattr(agent_user_router, "get_session_manager", lambda: _SessionManagerWithEmptyCurrent())
+        current_user = User(
+            id=7,
+            username="analyst",
+            email="analyst@example.com",
+            hashed_password="x",
+            full_name="Analyst",
+            role=UserRole.ANALYST,
+        )
+        router = create_specialist_agent_router(
+            SpecialistAgentConfig(prefix="/analysis", tag="analysis", profile="analysis")
+        )
+        endpoint = next(route.endpoint for route in router.routes if route.path.endswith("/chat/sessions"))
+        payload = await endpoint(limit=100, current_user=current_user, async_session=async_session)
+
+        assert payload["sessions"] == []
+
+    anyio.run(_with_temp_chat_session, tmp_path, run_case)
+
+
+def test_chat_merge_sessions_hides_empty_session_manager_shell():
+    sessions = chat._merge_sessions(
+        [
+            {
+                "session_id": "user-1-assistant-empty",
+                "message_count": 0,
+                "created_at": "2026-06-16T10:00:00",
+                "updated_at": "2026-06-16T10:00:00",
+            },
+            {
+                "session_id": "user-1-assistant-stale",
+                "message_count": 9,
+                "created_at": "2026-06-15T10:00:00",
+                "updated_at": "2026-06-15T10:00:00",
+            },
+            {
+                "session_id": "user-1-assistant-real",
+                "message_count": 0,
+                "created_at": "2026-06-16T09:00:00",
+                "updated_at": "2026-06-16T09:00:00",
+            },
+        ],
+        [
+            {
+                "session_id": "user-1-assistant-real",
+                "message_count": 2,
+                "last_message_at": "2026-06-16T09:05:00",
+            }
+        ],
+        limit=100,
+    )
+
+    assert [item["session_id"] for item in sessions] == ["user-1-assistant-real"]
+    assert sessions[0]["message_count"] == 2
+
+
+def test_agent_user_merge_sessions_hides_stale_session_manager_shell():
+    sessions = agent_user_router._merge_sessions(
+        [
+            {
+                "session_id": "user-7-analysis-stale",
+                "message_count": 8,
+                "created_at": "2026-06-15T10:00:00",
+                "updated_at": "2026-06-15T10:00:00",
+            }
+        ],
+        [],
+        limit=100,
+    )
+
+    assert sessions == []

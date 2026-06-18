@@ -2,30 +2,6 @@
 
 FinSight PDF to Markdown 是一个面向中国上市公司财报 PDF 的本地解析、复核和结构化抽取 Web 工具。它不是单纯的“PDF 转 Markdown”：项目本身负责上传、队列、任务状态、结果缓存、质量诊断、表格溯源、人工修正、财务数据抽取和勾稽校验；底层 PDF 解析能力由本地 MinerU API 与 VLM 服务提供。
 
-## 当前检查结论
-
-检查时间：2026-05-29。`http://127.0.0.1:5000/api/health` 返回正常，MinerU 与 VLM 均为健康状态。当前健康接口报告：
-
-| 项目 | 当前值 |
-| --- | --- |
-| `quality_report.json` schema | `10` |
-| `content_list_enhanced.json` schema | `8` |
-| `document_full.json` schema | `1` |
-| `financial_data.json` schema | `13` |
-| `financial_checks.json` schema | `12` |
-| 财务规则版本 | `financial_rules_v14` |
-
-本地任务库 `/home/maoyd/finsight/pdf2md_web/tasks.db` 当前有 216 条任务，全部为 `completed`。这些历史任务和 `results/<task_id>/` 产物是 Wiki、PostgreSQL 入库、Agent 分析和 KupasEval 语料构建的事实底座。
-
-### 决赛关注点
-
-| 维度 | 本服务贡献 |
-| --- | --- |
-| 创新性 | 把 PDF 解析结果做成“可审计证据链”：Markdown、结构化 JSON、财务抽取、勾稽校验、PDF 页和 bbox 同时保留 |
-| 技术难度 | MinerU/VLM 队列编排、表格来源对齐、多级表头/脚注/附注映射、三大表抽取、单位口径和财务规则校验 |
-| 完成度 | 216 个完成任务、稳定任务库、质量报告、来源代理、人工修正、工作流导入均已接入前端 |
-| 商业价值 | 降低上市公司年报处理和复核成本，为投研、审计底稿、合规复核和智能体报告生成提供可信数据层 |
-
 核心链路：
 
 ```text
@@ -38,22 +14,6 @@ PDF 上传
   -> 财务勾稽校验
   -> 前端溯源复核与人工修正
 ```
-
-### 评委技术说明
-
-`pdf2md_web` 是 FinSight 的证据生产层。它的技术架构由 Flask Web 服务、SQLite 任务队列、MinerU/VLM 上游解析、质量引擎、财务抽取器和来源查看器组成。它解决的不是“能不能把 PDF 转成文字”，而是“转出来的文字、表格和指标能不能被复核、被引用、被导入数据库、被智能体可靠使用”。因此每个任务都会同时产生人读 Markdown、机器读 JSON、审计读 PDF 页和 bbox 三套视角。
-
-| 子模块 | 技术栈/算法 | 产物 |
-| --- | --- | --- |
-| 任务队列 | Flask + SQLite + 本地 worker + MinerU/VLM 健康检查 | `tasks.db`、任务状态、日志 |
-| PDF 解析 | MinerU API、VLM 服务、页码范围和解析模式参数 | `result.md`、`model_output.json`、`content_list.json` |
-| 结构增强 | 页码标记注入、Markdown/content list 对齐、bbox 与表格来源映射 | `content_list_enhanced.json`、`table_index`、PDF 原页资源 |
-| 质量诊断 | schema 版本、关键表候选评分、缺失/异常检测、优先复核队列 | `quality_report.json` |
-| 财务抽取 | 表名/上下文规则、财务项目别名、单位归一、三大表勾稽公式 | `financial_data.json`、`financial_checks.json` |
-| 证据总账 | 原文、结构、质量、财务、校验、图片、产物索引聚合 | `document_full.json` |
-| 人工复核 | 表格来源页、PDF 页 PNG、bbox 高亮、表格修正接口 | corrections 和 corrected markdown |
-
-算法设计遵循“规则优先、模型辅助、证据保底”：MinerU/VLM 负责从复杂版式中恢复内容；财务指标抽取优先使用确定性规则和公式校验；可选 LLM 只做表格类型裁判，不直接抽取金额。这样可以减少大模型幻觉进入财务数字链路，也便于评委从 `rule_id`、`source_table_index`、`pdf_page` 和 `markdown_line` 追溯每个结果。
 
 当前代码中的主要 schema / rule 版本：
 
@@ -545,14 +505,6 @@ FINANCIAL_LLM_MODEL=qwen3.6 \
 ./run.sh
 ```
 
-也可以使用当前本机 Gemma4 vLLM 预设，不会覆盖原来的 Qwen3.6 配置：
-
-```bash
-FINANCIAL_LLM_JUDGE_ENABLED=1 \
-FINANCIAL_LLM_PRESET=gemma4 \
-./run.sh
-```
-
 边界很重要：
 
 - LLM 只判断候选表是否为正式资产负债表、利润表或现金流量表。
@@ -565,7 +517,6 @@ FINANCIAL_LLM_PRESET=gemma4 \
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `FINANCIAL_LLM_JUDGE_ENABLED` | `0` | 是否启用 LLM 表格裁判 |
-| `FINANCIAL_LLM_PRESET` | 空 | 可选本地预设；`gemma4` 指向 `http://127.0.0.1:8006/v1` 和 `Gemma-4-26B-A4B-it-NVFP4` |
 | `FINANCIAL_LLM_API_BASE` | 空 | OpenAI-compatible API base，可填根路径或 `/v1` |
 | `FINANCIAL_LLM_MODEL` | `qwen3.6` | 裁判模型名 |
 | `FINANCIAL_LLM_TIMEOUT` | `45` | 请求超时秒数 |

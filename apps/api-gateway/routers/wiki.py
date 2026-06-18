@@ -2,14 +2,26 @@
 import json
 import os
 import glob
+import time
+from pathlib import Path
 from datetime import datetime
 from urllib.parse import quote
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 
+from services.auth_dependencies import get_current_user
+from services.auth_service import User
+from services.permissions import require_admin, require_user_permission
+from services.security_utils import safe_path_join, validate_company_dir, validate_file_extension
+
 WIKI_ROOT = os.environ.get("WIKI_ROOT", "/home/maoyd/wiki")
+WIKI_ROOT_PATH = Path(WIKI_ROOT).resolve()
 COMPANIES_DIR = os.path.join(WIKI_ROOT, "companies")
 ALLOWED_EXT = {".html", ".json", ".md", ".csv", ".txt", ".png", ".jpg", ".jpeg", ".svg"}
+LIST_CACHE_TTL_SECONDS = 5.0
+RECENT_CACHE_TTL_SECONDS = 5.0
+_companies_list_cache: tuple[float, dict] | None = None
+_recent_results_cache: dict[int, tuple[float, dict]] = {}
 
 router = APIRouter(prefix="/wiki", tags=["wiki"])
 
@@ -42,11 +54,9 @@ RESULT_TYPES = {
 
 
 def _safe_path(requested: str) -> str:
-    """Resolve and validate that the requested path stays inside WIKI_ROOT."""
-    full = os.path.normpath(os.path.join(WIKI_ROOT, requested))
-    if not full.startswith(os.path.normpath(WIKI_ROOT)):
-        raise HTTPException(403, "Path traversal denied")
-    return full
+    """安全的路径解析（使用security_utils增强）"""
+    # 使用security_utils的safe_path_join
+    return str(safe_path_join(WIKI_ROOT_PATH, requested))
 
 
 def _split_company_dir(entry: str) -> tuple[str, str]:
@@ -165,7 +175,13 @@ def _page_result_url(route: str, company_dir: str, filename: str) -> str:
 
 
 @router.get("/companies/list")
-def list_companies():
+def list_companies(current_user: User = Depends(get_current_user)):
+    require_user_permission(current_user, "company.view")
+    global _companies_list_cache
+    now = time.monotonic()
+    if _companies_list_cache and now - _companies_list_cache[0] <= LIST_CACHE_TTL_SECONDS:
+        return _companies_list_cache[1]
+
     if not os.path.isdir(COMPANIES_DIR):
         return {"companies": []}
     result = []
@@ -211,18 +227,31 @@ def list_companies():
             "latestResultAt": datetime.fromtimestamp(latest_result_mtime).isoformat() if latest_result_mtime else None,
             "latestWikiAt": datetime.fromtimestamp(latest_wiki_mtime).isoformat() if latest_wiki_mtime else None,
         })
-    return {"companies": result}
+    payload = {"companies": result}
+    _companies_list_cache = (now, payload)
+    return payload
 
 
 @router.get("/companies/recent-results")
-def list_recent_results(limit: int = 8):
+def list_recent_results(
+    limit: int = 8,
+    current_user: User = Depends(get_current_user),
+):
+    require_admin(current_user)
     safe_limit = max(1, min(limit, 50))
+    now = time.monotonic()
+    cached = _recent_results_cache.get(safe_limit)
+    if cached and now - cached[0] <= RECENT_CACHE_TTL_SECONDS:
+        return cached[1]
+
     results = _iter_generated_results()
     results.sort(key=lambda item: item["mtimeTs"], reverse=True)
     for item in results:
         item.pop("mtimeTs", None)
 
-    return {"results": results[:safe_limit]}
+    payload = {"results": results[:safe_limit]}
+    _recent_results_cache[safe_limit] = (now, payload)
+    return payload
 
 
 
@@ -280,7 +309,12 @@ def _result_search_text(item: dict) -> str:
 
 
 @router.get("/reports/search")
-def search_generated_reports(q: str = "", limit: int = 10):
+def search_generated_reports(
+    q: str = "",
+    limit: int = 10,
+    current_user: User = Depends(get_current_user),
+):
+    require_user_permission(current_user, "report.view")
     query = q.strip().lower()
     safe_limit = max(1, min(limit, 30))
     results = _iter_generated_results()
@@ -300,7 +334,9 @@ def search_generated_reports(q: str = "", limit: int = 10):
 
 
 @router.get("/companies/{company_dir}/reports")
-def list_reports(company_dir: str):
+def list_reports(company_dir: str, current_user: User = Depends(get_current_user)):
+    require_user_permission(current_user, "report.view")
+    company_dir = validate_company_dir(company_dir)
     safe = _safe_path(os.path.join("companies", company_dir))
     analysis_dir = os.path.join(safe, "analysis")
     if not os.path.isdir(analysis_dir):
@@ -322,7 +358,9 @@ def list_reports(company_dir: str):
 
 
 @router.get("/companies/{company_dir}/factchecks")
-def list_factchecks(company_dir: str):
+def list_factchecks(company_dir: str, current_user: User = Depends(get_current_user)):
+    require_user_permission(current_user, "report.view")
+    company_dir = validate_company_dir(company_dir)
     safe = _safe_path(os.path.join("companies", company_dir))
     factcheck_dir = os.path.join(safe, "factcheck")
     if not os.path.isdir(factcheck_dir):
@@ -343,7 +381,9 @@ def list_factchecks(company_dir: str):
 
 
 @router.get("/companies/{company_dir}/trackings")
-def list_trackings(company_dir: str):
+def list_trackings(company_dir: str, current_user: User = Depends(get_current_user)):
+    require_user_permission(current_user, "report.view")
+    company_dir = validate_company_dir(company_dir)
     safe = _safe_path(os.path.join("companies", company_dir))
     tracking_dir = os.path.join(safe, "tracking")
     if not os.path.isdir(tracking_dir):
@@ -364,7 +404,9 @@ def list_trackings(company_dir: str):
 
 
 @router.get("/companies/{company_dir}/legals")
-def list_legals(company_dir: str):
+def list_legals(company_dir: str, current_user: User = Depends(get_current_user)):
+    require_user_permission(current_user, "report.view")
+    company_dir = validate_company_dir(company_dir)
     safe = _safe_path(os.path.join("companies", company_dir))
     legal_dir = os.path.join(safe, "legal")
     if not os.path.isdir(legal_dir):
@@ -384,8 +426,15 @@ def list_legals(company_dir: str):
     return {"legals": legals}
 
 
-@router.delete("/companies/{company_dir}/{result_type}/{filename}")
-def delete_generated_report(company_dir: str, result_type: str, filename: str):
+@router.delete("/companies/{company_dir}/{result_type}/{filename}", dependencies=[Depends(get_current_user)])
+def delete_generated_report(
+    company_dir: str,
+    result_type: str,
+    filename: str,
+    current_user: User = Depends(get_current_user),
+):
+    require_user_permission(current_user, "report.delete")
+    company_dir = validate_company_dir(company_dir)
     allowed_dirs = {config["url_part"]: config["dir"] for config in RESULT_TYPES.values()}
     if result_type not in allowed_dirs:
         raise HTTPException(404, "Report type not found")
@@ -405,7 +454,8 @@ def delete_generated_report(company_dir: str, result_type: str, filename: str):
 
 
 @router.get("/companies/{path:path}")
-def serve_file(path: str):
+def serve_file(path: str, current_user: User = Depends(get_current_user)):
+    require_user_permission(current_user, "report.view")
     safe = _safe_path(os.path.join("companies", path))
     if not os.path.isfile(safe):
         raise HTTPException(404, "File not found")

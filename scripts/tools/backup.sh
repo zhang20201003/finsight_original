@@ -117,7 +117,7 @@ CREATE SCHEMA metrics;    -- 财务指标（复用或新建）
 # NEW:
 DATABASE_URL = os.getenv(
     "DATABASE_URL",
-    "postgresql://postgres@localhost:5432/finsight"
+    "postgresql://postgres:password@localhost:5432/finsight"
 )
 
 engine = create_engine(
@@ -142,7 +142,7 @@ python3 tools/migrate_sqlite_to_pg.py
 psql -U postgres -d finsight -c "SELECT COUNT(*) FROM pet.chatmessage;"
 
 # 4. 更新应用配置
-export DATABASE_URL="postgresql://postgres@localhost:5432/finsight"
+export DATABASE_URL="postgresql://postgres:password@localhost:5432/finsight"
 
 # 5. 重启服务并测试
 supervisorctl restart backend

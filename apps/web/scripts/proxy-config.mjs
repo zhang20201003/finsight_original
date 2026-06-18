@@ -13,6 +13,8 @@ const BACKEND_PREFIXES = [
   '/api/system',
   '/api/downloads',
   '/api/workflow',
+  '/api/workspace',
+  '/api/pdf',
   '/api/pdf_page',
   '/api/source',
 ]

@@ -27,6 +27,7 @@ interface ReportItem {
 
 interface DownloadFileResult {
   document_url?: string
+  company_name?: string
   title: string
   report_type: string
   report_end: string
@@ -111,6 +112,20 @@ export default function SearchDownload() {
     } finally {
       setDownloadedLoading(false)
     }
+  }, [])
+
+  const linkDownloadedFiles = useCallback(async (items: DownloadFileResult[]) => {
+    const successful = items.filter((item) => item.success && (item.saved_path || item.file_name))
+    await Promise.allSettled(successful.map((item) => fetch('/api/workspace/downloads/link', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        saved_path: item.saved_path,
+        file_name: item.file_name,
+        company_name: item.company_name,
+        source: item.cache_hit ? 'reused_download_cache' : 'new_download',
+      }),
+    })))
   }, [])
 
   useEffect(() => {
@@ -245,7 +260,9 @@ export default function SearchDownload() {
       if (!res.ok) throw new Error(`下载失败: ${res.status}`)
       const data = await res.json()
 
-      setDownloadResults(uniqueBy(data.results || data.files || [], (item: DownloadFileResult) => item.document_url || item.file_name))
+      const results = uniqueBy(data.results || data.files || [], (item: DownloadFileResult) => item.document_url || item.file_name)
+      setDownloadResults(results)
+      await linkDownloadedFiles(results)
       addLog(`下载完成: 成功 ${data.succeeded || 0}, 失败 ${data.failed || 0}`, 'success')
       loadDownloadedReports(downloadedQuery)
     } catch (e) {
@@ -301,7 +318,9 @@ export default function SearchDownload() {
       if (!res.ok) throw new Error(`下载失败: ${res.status}`)
       const data = await res.json()
 
-      setDownloadResults(data.files || [])
+      const files = data.files || []
+      setDownloadResults(files)
+      await linkDownloadedFiles(files)
       addLog(`下载完成: ${data.company_name} 成功 ${data.succeeded}/${data.total}`, 'success')
       loadDownloadedReports(downloadedQuery)
     } catch (e) {

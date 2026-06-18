@@ -4,10 +4,12 @@ import { AlertCircle, BarChart3, Building2, ChartCandlestick, Download, FileText
 import PageWithAgentChat from '../agent/PageWithAgentChat'
 import { Button, EmptyState, useToast } from '../ui'
 import { copyText } from '../../lib/clipboard'
+import { fetchWithAuth } from '../../lib/fetchWithAuth'
 import type { AgentQuickQuestionInput } from '../../lib/quickQuestions'
+import { useAuth } from '../../pages/Login'
 
 interface Company { code: string; name: string; dir: string; hasReport: boolean; reportCount: number; hasFactcheck?: boolean; factcheckCount?: number; hasTracking?: boolean; trackingCount?: number; hasLegal?: boolean; legalCount?: number }
-interface ReportItem { filename: string; url: string; size: number; mtime: string }
+interface ReportItem { filename: string; url?: string; size: number; mtime: string }
 interface Props {
   agentConfig: { apiPrefix: string; title: string; description: string; quickQuestions: AgentQuickQuestionInput[]; quickQuestionClassName?: string }
   pageTitle: string
@@ -49,6 +51,8 @@ const REPORT_TYPE_META = {
     steps: ['检索', '审查', '意见'],
   },
 } as const
+
+const REPORT_THEME_BATCH_SIZE = 24
 
 const REPORT_VIEWER_THEME = `
   :root{color-scheme:light!important}
@@ -374,7 +378,41 @@ function looksLikeTitleBlock(el: HTMLElement) {
   return false
 }
 
-function applyReportViewerTheme(doc: Document) {
+function styleReportElement(doc: Document, el: HTMLElement) {
+  const inlineBg = el.style.background || el.style.backgroundColor
+  const computedStyle = doc.defaultView?.getComputedStyle(el)
+  const computedBg = `${computedStyle?.backgroundImage || ''} ${computedStyle?.backgroundColor || ''}`
+  const shouldLightenBackground = (inlineBg && isDarkColor(inlineBg)) || isDarkColor(computedBg) || looksLikeTitleBlock(el)
+  if (shouldLightenBackground) {
+    const bg = el === doc.body ? '#f6f8fb' : looksLikeTitleBlock(el) ? 'linear-gradient(135deg,#ffffff 0%,#f6faff 52%,#eef6ff 100%)' : '#ffffff'
+    el.style.setProperty('background', bg, 'important')
+    el.style.setProperty('background-color', el === doc.body ? '#f6f8fb' : '#ffffff', 'important')
+  }
+
+  const inlineColor = el.style.color
+  const computedColor = computedStyle?.color || ''
+  if ((inlineColor && (isDarkColor(inlineColor) || isLowContrastText(inlineColor))) || isLowContrastText(computedColor)) {
+    el.style.setProperty('color', el.matches('h1,h2,h3,h4,h5,h6,strong,b,th') ? '#0f172a' : '#1f2937', 'important')
+  }
+
+  if (el.style.boxShadow) {
+    el.style.setProperty('box-shadow', 'none', 'important')
+  }
+}
+
+function runReportThemeBatch(doc: Document, elements: HTMLElement[], index: number, onComplete?: () => void) {
+  const end = Math.min(index + REPORT_THEME_BATCH_SIZE, elements.length)
+  for (let i = index; i < end; i += 1) {
+    styleReportElement(doc, elements[i])
+  }
+  if (end >= elements.length) {
+    onComplete?.()
+    return
+  }
+  window.setTimeout(() => runReportThemeBatch(doc, elements, end, onComplete), 0)
+}
+
+function applyReportViewerTheme(doc: Document, onComplete?: () => void) {
   doc.documentElement.classList.remove('dark')
   doc.documentElement.setAttribute('data-theme', 'light')
   doc.documentElement.style.setProperty('color-scheme', 'light', 'important')
@@ -388,31 +426,23 @@ function applyReportViewerTheme(doc: Document) {
     doc.head.appendChild(style)
   }
 
-  doc.querySelectorAll<HTMLElement>('*').forEach((el) => {
-    const inlineBg = el.style.background || el.style.backgroundColor
-    const computedStyle = doc.defaultView?.getComputedStyle(el)
-    const computedBg = `${computedStyle?.backgroundImage || ''} ${computedStyle?.backgroundColor || ''}`
-    const shouldLightenBackground = (inlineBg && isDarkColor(inlineBg)) || isDarkColor(computedBg) || looksLikeTitleBlock(el)
-    if (shouldLightenBackground) {
-      const bg = el === doc.body ? '#f6f8fb' : looksLikeTitleBlock(el) ? 'linear-gradient(135deg,#ffffff 0%,#f6faff 52%,#eef6ff 100%)' : '#ffffff'
-      el.style.setProperty('background', bg, 'important')
-      el.style.setProperty('background-color', el === doc.body ? '#f6f8fb' : '#ffffff', 'important')
-    }
+  runReportThemeBatch(doc, Array.from(doc.querySelectorAll<HTMLElement>('*')), 0, onComplete)
+}
 
-    const inlineColor = el.style.color
-    const computedColor = computedStyle?.color || ''
-    if ((inlineColor && (isDarkColor(inlineColor) || isLowContrastText(inlineColor))) || isLowContrastText(computedColor)) {
-      el.style.setProperty('color', el.matches('h1,h2,h3,h4,h5,h6,strong,b,th') ? '#0f172a' : '#1f2937', 'important')
-    }
+function companyHasReportForType(company: Company, reportType: Props['reportType']) {
+  if (reportType === 'analysis') return company.hasReport
+  if (reportType === 'factcheck') return Boolean(company.hasFactcheck)
+  if (reportType === 'tracking') return Boolean(company.hasTracking)
+  return Boolean(company.hasLegal)
+}
 
-    if (el.style.boxShadow) {
-      el.style.setProperty('box-shadow', 'none', 'important')
-    }
-  })
+function reportUrlFor(companyDir: string, reportType: Props['reportType'], report: ReportItem) {
+  return report.url || `/api/wiki/companies/${encodeURIComponent(companyDir)}/${reportType}/${encodeURIComponent(report.filename)}`
 }
 
 export default function ReportViewer({ agentConfig, pageTitle, reportType, reportApiSuffix, iframeTitle, emptyTitle, emptyDescription, infoFields }: Props) {
   const { toast } = useToast()
+  const { hasPermission } = useAuth()
   const [searchParams] = useSearchParams()
   const requestedCompany = searchParams.get('company') || ''
   const requestedResult = searchParams.get('result') || ''
@@ -421,6 +451,10 @@ export default function ReportViewer({ agentConfig, pageTitle, reportType, repor
   const [reports, setReports] = useState<ReportItem[]>([])
   const [selectedReportUrl, setSelectedReportUrl] = useState('')
   const [loading, setLoading] = useState(true)
+  const [reportLoading, setReportLoading] = useState(false)
+  const [contentLoading, setContentLoading] = useState(false)
+  const [reportHtml, setReportHtml] = useState('')
+  const [reportError, setReportError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -428,42 +462,83 @@ export default function ReportViewer({ agentConfig, pageTitle, reportType, repor
   const iframeRef = useRef<HTMLIFrameElement>(null)
 
   useEffect(() => {
-    fetch('/api/wiki/companies/list').then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() }).then((data) => {
+    fetchWithAuth('/api/wiki/companies/list').then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() }).then((data) => {
       const list: Company[] = data.companies || []
       setCompanies(list)
       const requested = list.find((c) => c.dir === requestedCompany)
-      const first = list.find((c) => c.hasReport || c.hasFactcheck || c.hasTracking || c.hasLegal)
+      const first = list.find((c) => companyHasReportForType(c, reportType))
+        || list.find((c) => c.hasReport || c.hasFactcheck || c.hasTracking || c.hasLegal)
       if (requested) setSelectedDir(requested.dir)
       else if (first) setSelectedDir(first.dir)
       else if (list[0]) setSelectedDir(list[0].dir)
       setLoading(false)
     }).catch(() => { setError('无法加载公司列表，请确认后端服务正常运行。'); setLoading(false) })
-  }, [requestedCompany])
+  }, [requestedCompany, reportType])
 
   useEffect(() => {
     if (!selectedDir) return
     setConfirmDelete(false)
-    setReports([]); setSelectedReportUrl('')
-    fetch(`/api/wiki/companies/${encodeURIComponent(selectedDir)}/${reportApiSuffix}`).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() }).then((data) => {
+    setReports([]); setSelectedReportUrl(''); setReportHtml('')
+    setReportLoading(true)
+    setReportError(null)
+    fetchWithAuth(`/api/wiki/companies/${encodeURIComponent(selectedDir)}/${reportApiSuffix}`).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() }).then((data) => {
       const list: ReportItem[] = data[reportApiSuffix] || data.reports || []
       setReports(list)
       if (list.length > 0) {
         const selected = list.find((r) => r.filename === requestedResult) || list[0]
-        setSelectedReportUrl(`/api/wiki/companies/${encodeURIComponent(selectedDir)}/${reportType}/${encodeURIComponent(selected.filename)}`)
+        setSelectedReportUrl(reportUrlFor(selectedDir, reportType, selected))
       }
-    }).catch(() => setReports([]))
+    }).catch((err) => {
+      setReports([])
+      setReportError(err instanceof Error ? err.message : '报告列表加载失败')
+    }).finally(() => setReportLoading(false))
   }, [selectedDir, requestedResult, reportApiSuffix, reportType])
+
+  useEffect(() => {
+    if (!selectedReportUrl) {
+      setReportHtml('')
+      setContentLoading(false)
+      return
+    }
+
+    let ignore = false
+    setReportHtml('')
+    setContentLoading(true)
+    setReportError(null)
+
+    fetchWithAuth(selectedReportUrl)
+      .then((response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        return response.text()
+      })
+      .then((html) => {
+        if (!ignore) setReportHtml(html)
+      })
+      .catch((err) => {
+        if (!ignore) setReportError(err instanceof Error ? err.message : '报告内容加载失败')
+      })
+      .finally(() => {
+        if (!ignore) setContentLoading(false)
+      })
+
+    return () => {
+      ignore = true
+    }
+  }, [selectedReportUrl])
 
   const handleIframeLoad = () => {
     try {
       const doc = iframeRef.current?.contentDocument
-      if (doc) applyReportViewerTheme(doc)
-      if (doc?.body) setIframeHeight(Math.max(doc.body.scrollHeight + 40, 600) + 'px')
+      const updateHeight = () => {
+        if (doc?.body) setIframeHeight(Math.max(doc.body.scrollHeight + 40, 600) + 'px')
+      }
+      if (doc) applyReportViewerTheme(doc, updateHeight)
+      updateHeight()
     } catch { setIframeHeight('70vh') }
   }
 
   const selectedCompany = companies.find((c) => c.dir === selectedDir)
-  const selectedReport = reports.find((report) => `/api/wiki/companies/${encodeURIComponent(selectedDir)}/${reportType}/${encodeURIComponent(report.filename)}` === selectedReportUrl)
+  const selectedReport = reports.find((report) => reportUrlFor(selectedDir, reportType, report) === selectedReportUrl)
   const hasReports = reports.length > 0
   const meta = REPORT_TYPE_META[reportType]
   const KickerIcon = meta.Icon
@@ -496,10 +571,30 @@ export default function ReportViewer({ agentConfig, pageTitle, reportType, repor
     ? new Date(selectedReport.mtime).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
     : '--'
   const share = async () => {
-    if (await copyText(window.location.origin + selectedReportUrl)) {
+    const pageUrl = `${window.location.origin}${window.location.pathname}?company=${encodeURIComponent(selectedDir)}&result=${encodeURIComponent(selectedReport?.filename || '')}`
+    if (await copyText(pageUrl)) {
       toast({ type: 'success', title: '链接已复制', description: '可以直接粘贴给协作者查看这份报告。' })
     } else {
       toast({ type: 'error', title: '复制失败', description: '浏览器未授权剪贴板访问，请手动复制地址栏链接。' })
+    }
+  }
+  const canDeleteReport = hasPermission('report.delete')
+  const downloadSelectedReport = async () => {
+    if (!selectedReport || !selectedReportUrl) return
+    try {
+      const response = await fetchWithAuth(selectedReportUrl)
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const blob = await response.blob()
+      const href = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = href
+      link.download = selectedReport.filename
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(href), 1000)
+    } catch (err) {
+      toast({ type: 'error', title: '下载失败', description: (err as Error).message })
     }
   }
 
@@ -507,17 +602,17 @@ export default function ReportViewer({ agentConfig, pageTitle, reportType, repor
     if (!selectedReport) return
     setDeleting(true)
     try {
-      const res = await fetch(`/api/wiki/companies/${encodeURIComponent(selectedDir)}/${reportType}/${encodeURIComponent(selectedReport.filename)}`, { method: 'DELETE' })
+      const res = await fetchWithAuth(`/api/wiki/companies/${encodeURIComponent(selectedDir)}/${reportType}/${encodeURIComponent(selectedReport.filename)}`, { method: 'DELETE' })
       if (!res.ok) {
         const detail = await res.json().catch(() => null)
         throw new Error(detail?.detail || `HTTP ${res.status}`)
       }
       const nextReports = reports.filter((report) => report.filename !== selectedReport.filename)
       setReports(nextReports)
-      setSelectedReportUrl(nextReports[0] ? `/api/wiki/companies/${encodeURIComponent(selectedDir)}/${reportType}/${encodeURIComponent(nextReports[0].filename)}` : '')
+      setSelectedReportUrl(nextReports[0] ? reportUrlFor(selectedDir, reportType, nextReports[0]) : '')
       setConfirmDelete(false)
       toast({ type: 'success', title: '报告已删除', description: selectedReport.filename })
-      fetch('/api/wiki/companies/list').then((r) => r.ok ? r.json() : null).then((data) => {
+      fetchWithAuth('/api/wiki/companies/list').then((r) => r.ok ? r.json() : null).then((data) => {
         if (data?.companies) setCompanies(data.companies)
       }).catch(() => {})
     } catch (err) {
@@ -574,21 +669,21 @@ export default function ReportViewer({ agentConfig, pageTitle, reportType, repor
               {hasReports && (
                 <label className="min-w-0 space-y-1">
                   <span className="secondary-label">报告版本</span>
-                  <select value={selectedReportUrl} onChange={(e) => { setSelectedReportUrl(e.target.value); setConfirmDelete(false) }} className="form-control w-full appearance-none px-3 pr-9 text-sm lg:min-w-[280px]">{reports.map((r) => <option key={r.filename} value={`/api/wiki/companies/${encodeURIComponent(selectedDir)}/${reportType}/${encodeURIComponent(r.filename)}`}>{r.filename}</option>)}</select>
+                  <select value={selectedReportUrl} onChange={(e) => { setSelectedReportUrl(e.target.value); setConfirmDelete(false) }} className="form-control w-full appearance-none px-3 pr-9 text-sm lg:min-w-[280px]">{reports.map((r) => <option key={r.filename} value={reportUrlFor(selectedDir, reportType, r)}>{r.filename}</option>)}</select>
                 </label>
               )}
             </div>
             {selectedReportUrl && <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
-              <a href={selectedReportUrl} download className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-border bg-card px-4 text-sm font-semibold text-text shadow-sm hover:bg-bg"><Download className="h-4 w-4" />下载</a>
+              <Button variant="secondary" size="sm" className="w-full sm:w-auto" leftIcon={<Download className="h-4 w-4" />} onClick={downloadSelectedReport}>下载</Button>
               <Button variant="secondary" size="sm" className="w-full sm:w-auto" leftIcon={<Share2 className="h-4 w-4" />} onClick={share}>分享</Button>
-              {confirmDelete ? <>
+              {canDeleteReport && (confirmDelete ? <>
                 <Button variant="danger" size="sm" className="w-full sm:w-auto" leftIcon={deleting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />} onClick={deleteSelectedReport} disabled={deleting}>确认删除</Button>
                 <Button variant="secondary" size="sm" className="w-full sm:w-auto" leftIcon={<X className="h-4 w-4" />} onClick={() => setConfirmDelete(false)} disabled={deleting}>取消</Button>
-              </> : <Button variant="secondary" size="sm" className="w-full sm:w-auto" leftIcon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>删除</Button>}
+              </> : <Button variant="secondary" size="sm" className="w-full sm:w-auto" leftIcon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>删除</Button>)}
             </div>}
           </div>
         </section>
-        {selectedReportUrl ? <div className="secondary-panel overflow-hidden">
+        {reportLoading ? <div className="secondary-panel flex items-center justify-center px-5 py-20 text-text-muted"><Loader2 className="mr-3 h-6 w-6 animate-spin text-primary" />正在加载报告列表...</div> : reportError ? <div className="rounded-2xl border border-error/20 bg-error/5 p-6 text-center"><AlertCircle className="mx-auto mb-3 h-8 w-8 text-error" /><p className="text-base text-error">报告加载失败：{reportError}</p></div> : selectedReportUrl ? <div className="secondary-panel overflow-hidden">
           {selectedReport && <div className="border-b border-border bg-card">
             <div className="flex flex-col gap-4 px-5 py-4 md:flex-row md:items-center md:justify-between">
               <div className="min-w-0">
@@ -605,7 +700,14 @@ export default function ReportViewer({ agentConfig, pageTitle, reportType, repor
               </div>
             </div>
           </div>}
-          <iframe ref={iframeRef} src={selectedReportUrl} onLoad={handleIframeLoad} style={{ width: '100%', maxWidth: '100%', height: iframeHeight, border: 'none', display: 'block', background: '#fff' }} title={iframeTitle} />
+          {contentLoading ? (
+            <div className="flex items-center justify-center px-5 py-20 text-text-muted">
+              <Loader2 className="mr-3 h-6 w-6 animate-spin text-primary" />
+              正在加载报告内容...
+            </div>
+          ) : (
+            <iframe ref={iframeRef} srcDoc={reportHtml} onLoad={handleIframeLoad} style={{ width: '100%', maxWidth: '100%', height: iframeHeight, border: 'none', display: 'block', background: '#fff' }} title={iframeTitle} />
+          )}
         </div> : selectedDir && !hasReports ? <EmptyState icon={<FileText className="h-16 w-16" />} title={emptyTitle(selectedCompany?.name || '该公司')} description={emptyDescription} /> : <EmptyState icon={<Building2 className="h-16 w-16" />} title="选择公司查看报告" description="从上方下拉框中选择一家公司，查看其报告内容。" />}
         {selectedCompany && <div className="secondary-panel px-5 py-4"><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{infoFields(selectedCompany).map((field) => <div key={field.label}><span className="secondary-label">{field.label}</span><p className="mt-1 text-base font-semibold text-text">{field.value}</p></div>)}</div></div>}
       </div>

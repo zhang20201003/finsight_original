@@ -29,12 +29,31 @@ function messageFairyState(msg: AgentMessage): PetFairyState {
 }
 
 export default function ChatBot() {
-  const { toast } = useToast()
   const [open, setOpen] = useState(false)
+
+  if (!open) {
+    return (
+      <button
+        onClick={() => setOpen(true)}
+        className="fixed bottom-6 right-6 z-50 flex h-16 w-16 items-center justify-center rounded-full border border-white/80 bg-white text-white shadow-[0_16px_44px_rgba(15,23,42,0.16)] transition-transform hover:scale-105"
+        aria-label="打开财报助手"
+      >
+        <PetFairy state="idle" size="md" imageSrc="/pet/finsight-avatar-preview.webp" />
+      </button>
+    )
+  }
+
+  return <OpenChatBot onClose={() => setOpen(false)} />
+}
+
+function OpenChatBot({ onClose }: { onClose: () => void }) {
+  const { toast } = useToast()
   const [historyOpen, setHistoryOpen] = useState(false)
   const {
     messages,
     sessions,
+    loadingSessions,
+    sessionsLoaded,
     input,
     setInput,
     sending,
@@ -99,46 +118,27 @@ export default function ChatBot() {
   }
 
   const handleRefreshHistory = async () => {
-    await loadSessions()
     setHistoryOpen(true)
-    setOpen(true)
+    await loadSessions()
   }
 
   const handleNewChat = async () => {
     await newChat()
     setHistoryOpen(false)
-    setOpen(true)
   }
 
   const handleClearChat = async () => {
     await clearChat()
     setHistoryOpen(false)
-    setOpen(true)
   }
 
   const handleSwitchSession = async (sessionId: string) => {
     await switchSession(sessionId)
     setHistoryOpen(false)
-    setOpen(true)
   }
 
   return (
-    <>
-      {/* Floating Button */}
-      {!open && (
-        <button
-          onClick={() => setOpen(true)}
-          className="fixed bottom-6 right-6 z-50 flex h-16 w-16 items-center justify-center rounded-full border border-white/80 bg-white text-white shadow-[0_16px_44px_rgba(15,23,42,0.16)] transition-transform hover:scale-105"
-          aria-label="打开财报助手"
-        >
-          <PetFairy state={fairyState} size="md" />
-        </button>
-      )}
-
-      {/* Chat Panel */}
-      {open && (
-        <>
-        <div className="fixed bottom-4 right-4 z-50 flex h-[min(620px,calc(100dvh-2rem))] w-[min(400px,calc(100vw-2rem))] flex-col overflow-hidden rounded-[24px] border border-border bg-white/96 shadow-[0_24px_80px_rgba(15,23,42,0.18)] backdrop-blur-2xl sm:bottom-6 sm:right-6">
+    <div className="fixed bottom-4 right-4 z-50 flex h-[min(620px,calc(100dvh-2rem))] w-[min(400px,calc(100vw-2rem))] flex-col overflow-hidden rounded-[24px] border border-border bg-white/96 shadow-[0_24px_80px_rgba(15,23,42,0.18)] backdrop-blur-2xl sm:bottom-6 sm:right-6">
           {/* Header */}
           <div className="flex items-center justify-between border-b border-border px-4 py-3">
             <div className="flex items-center gap-2">
@@ -173,14 +173,14 @@ export default function ChatBot() {
                 <Trash2 className="h-4 w-4" />
               </button>
               <button
-                onClick={() => setOpen(false)}
+                onClick={onClose}
                 className="flex h-9 w-9 items-center justify-center rounded-xl text-text-muted hover:bg-bg hover:text-text"
                 aria-label="最小化"
               >
                 <Minus className="h-4 w-4" />
               </button>
               <button
-                onClick={() => setOpen(false)}
+                onClick={onClose}
                 className="flex h-9 w-9 items-center justify-center rounded-xl text-text-muted hover:bg-red-50 hover:text-error"
                 aria-label="关闭"
               >
@@ -192,6 +192,8 @@ export default function ChatBot() {
           {historyOpen && (
             <SessionHistoryList
               sessions={sessions}
+              loading={loadingSessions}
+              loaded={sessionsLoaded}
               compact
               onSelect={handleSwitchSession}
               onClose={() => setHistoryOpen(false)}
@@ -342,9 +344,6 @@ export default function ChatBot() {
               </div>
             </div>
           </div>
-        </div>
-        </>
-      )}
-    </>
+    </div>
   )
 }

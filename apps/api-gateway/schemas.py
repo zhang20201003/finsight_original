@@ -72,6 +72,7 @@ class ChatAttachmentUploadResponse(BaseModel):
 
 class ChatRequest(BaseModel):
     message: str
+    session_id: Optional[str] = None
     display_message: Optional[str] = None
     context: Optional[ChatContext] = None
     attachments: list[ChatAttachment] = Field(default_factory=list)

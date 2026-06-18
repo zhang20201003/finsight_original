@@ -1,46 +1,6 @@
 # FinSight 聚合后端 README
 
-本目录是 `FinSight` 当前主后端，基于 FastAPI。它不是 PDF 下载或 PDF 解析服务本体，而是前端工作台的聚合入口：统一提供 Wiki 文件服务、Hermes 多智能体聊天代理、PDF 溯源代理、解析结果导入工作流、系统状态、模型连接设置、已下载 PDF 文件管理，以及本地宠物/成就/聊天历史 SQLite 数据。
-
-## 0. 当前检查结论
-
-检查时间：2026-05-29。聚合后端 `http://127.0.0.1:10081/health` 返回正常，`/api/system/status` 显示 PDF 下载服务、PDF 解析服务、四个专业 Hermes Agent 和 Wiki 根目录均可用。
-
-本后端的定位是“研究工作台 API Gateway + 本地状态层”，它不直接负责巨潮检索、MinerU 解析、PostgreSQL 入库或 Milvus 法规检索，而是把这些服务的结果组织成前端可用的体验。
-
-| 外部能力 | 实际路径/地址 | 后端中的使用方式 |
-| --- | --- | --- |
-| Wiki 主知识库 | `/home/maoyd/wiki` | `routers/wiki.py` 读取公司、报告和 HTML 产物 |
-| PDF 下载服务 | `/home/maoyd/report-finder-service`, `:8000` | Vite 直接代理 `/api/v1/*`，后端只管理已下载 PDF 文件 |
-| PDF 解析服务 | `/home/maoyd/finsight/pdf2md_web`, `:5000` | `source.py` 做表格/页面/PDF 页代理，`workflow.py` 读取任务产物 |
-| PostgreSQL 入库层 | `/home/maoyd/DB` | `workflow.py` 调用导入脚本，Agent 只读查询作为证据增强 |
-| Wiki 构建脚本 | `/home/maoyd/wiki/wikiset` | `workflow.py` 调用 Wiki 导入、语义层和 LLM 语义增强脚本 |
-| Hermes profiles | `/home/maoyd/.hermes/profiles/finsight_*` | `services/hermes_client.py` 调用 Runs API |
-| 法律检索 | Milvus `127.0.0.1:19530` | 由 `finsight_legal` profile 内部 CLI 使用，后端只代理聊天 |
-
-### 决赛关注点
-
-- 创新性：后端把“解析、证据、报告、多智能体、法务检索”合成一个工作台入口，而不是让用户在多个脚本之间切换。
-- 技术难度：SSE 流式代理、Hermes run 恢复、Wiki 白名单文件服务、PDF 来源 HTML 包装、异步工作流状态查询都集中在这一层。
-- 完成度：当前服务健康，SQLite 已记录前端聊天、互动和成就状态；`/api/system/status` 可作为演示时的系统总控面板。
-- 商业价值：为投研/合规人员提供统一 API 面，降低部署和使用门槛，便于本地私有化运行。
-
-### 评委技术说明
-
-后端的技术架构是“薄业务聚合层 + 强证据路由层”。它不把 PDF 下载、PDF 解析、法规检索和大模型能力塞进一个进程，而是用 FastAPI 把已有专业服务统一成稳定 API 面，前端只需要理解 `/api/*`。这样既降低前端复杂度，也让每个底层能力可以独立重启、替换和验收。
-
-| 技术点 | 实现方式 | 评审可关注价值 |
-| --- | --- | --- |
-| 路由聚合 | `main.py` 注册 `chat/wiki/workflow/source/downloads/settings/system/eval` 等 router | 多服务统一入口，便于演示和部署 |
-| 多智能体代理 | `services/hermes_client.py` 映射 5 个 Hermes Runs API 端口 | 每个 Agent 独立 profile、独立规则、独立上下文 |
-| 流式通信 | `/chat/stream`、`/chat/active/stream` 基于 SSE 输出增量、工具事件、完成事件 | 长报告生成时前端可实时展示进度，刷新后可接回运行中的任务 |
-| 本地状态 | SQLite + SQLModel 保存聊天历史、session、宠物和成就 | 不依赖云数据库，适合本地私有化运行 |
-| 证据代理 | `/api/source/*`、`/api/pdf_page/*` 将 pdf2md 产物包装为 HTML/JSON | 报告引用可以点击回到 PDF 页、表格和原始解析证据 |
-| 工作流编排 | `/api/workflow/*` 串联 Wiki 导入、语义层、PostgreSQL 入库 | 把解析产物转成可检索、可分析、可评测的数据资产 |
-| 系统健康 | `/api/system/status` 聚合 report-finder、pdf2md、Hermes、Wiki、模型设置 | 演示时可直接证明完成度和服务可用性 |
-| 运行时保护 | `agent_chat_runtime.py` 检测重复输出、逐页扫描、工具失败循环 | 降低金融长任务中常见的智能体空转和错用工具风险 |
-
-后端的数据流分为两条主线：聊天线和数据导入线。聊天线从前端请求进入对应 `/api/<agent>/chat/stream`，后端读取 SQLite 历史、构造 Hermes `conversation_history`、订阅 Runs SSE、补全引用链接并保存回复。数据导入线从 `pdf2md_web/results/<task_id>/document_full.json` 出发，经过 `workflow.py` 生成 Wiki 入口、语义层和 PostgreSQL 记录，再被 Agent 与报告页消费。
+本目录是 `douge_ai_agent` 当前主后端，基于 FastAPI。它不是 PDF 下载或 PDF 解析服务本体，而是前端工作台的聚合入口：统一提供 Wiki 文件服务、Hermes 多智能体聊天代理、PDF 溯源代理、解析结果导入工作流、系统状态、模型连接设置、已下载 PDF 文件管理，以及本地宠物/成就/聊天历史 SQLite 数据。
 
 ## 1. 后端职责
 
@@ -122,7 +82,6 @@ backend/
     downloads.py                  已下载 PDF 列表/打开/删除
     settings.py                   LLM 设置读取、保存、连接测试
     system.py                     下游服务健康状态汇总
-    eval_e2e.py                   KupasEval / 端到端评测接口
     pet.py                        宠物状态与互动
     achievements.py               成就列表
     tracking.py                   早期跟踪业务 REST API
@@ -135,8 +94,6 @@ backend/
     citation_links.py              回复中的 PDF 来源链接补齐
     achievement_checker.py         成就进度计算
   agents/tracking/                早期规则型持续跟踪模块
-  tests/test_agent_chat_runtime_loops.py
-                                  Agent 输出循环检测与历史清理测试
   data/pet.db                     运行时 SQLite，首次启动自动创建
 ```
 
@@ -160,8 +117,8 @@ backend/
 | `DB_IMPORT_SCRIPT` | `/home/maoyd/DB/PROGRAM/import_document_full_to_postgres.py` | document_full 导入 PostgreSQL 的脚本 |
 | `DB_CONFIG_PY` | `/home/maoyd/finance_evidence_poc/DB/DML/postgresql_connect.py` | PostgreSQL 连接配置脚本 |
 | `FINSIGHT_CONFIG_DIR` | `backend/.finsight` | LLM 设置 JSON 保存目录 |
-| `FINSIGHT_LOCAL_LLM_BASE_URL` | `http://127.0.0.1:8004/v1` | 设置页和语义增强的本地模型默认地址；默认 Qwen3.6，可在设置页切换到 Gemma4 `http://127.0.0.1:8006/v1` |
-| `FINSIGHT_LOCAL_LLM_MODEL` | `Qwen3.6-35B-A3B-FP8` | 设置页和语义增强的本地模型默认名称；Gemma4 可选值为 `Gemma-4-26B-A4B-it-NVFP4` |
+| `FINSIGHT_LOCAL_LLM_BASE_URL` | `http://127.0.0.1:8004/v1` | 设置页和语义增强的本地模型默认地址 |
+| `FINSIGHT_LOCAL_LLM_MODEL` | `Qwen3.6-35B-A3B-FP8` | 设置页和语义增强的本地模型默认名称 |
 
 ## 6. Hermes Agent 对接
 
@@ -266,7 +223,7 @@ data: {"new_achievements":[]}
 | --- | --- | --- |
 | `GET` | `/api/wiki/companies/list` | 公司清单，含分析/核查/跟踪/法务数量 |
 | `GET` | `/api/wiki/companies/recent-results?limit=8` | 最近生成的 HTML 结果 |
-| `GET` | `/api/wiki/reports/search?q=美的&limit=10` | 搜索已生成报告 |
+| `GET` | `/api/wiki/reports/search?q=茅台&limit=10` | 搜索已生成报告 |
 | `GET` | `/api/wiki/companies/{company_dir}/reports` | 分析报告 HTML 列表 |
 | `GET` | `/api/wiki/companies/{company_dir}/factchecks` | 事实核查 HTML 列表 |
 | `GET` | `/api/wiki/companies/{company_dir}/trackings` | 持续跟踪 HTML 列表 |
@@ -304,14 +261,14 @@ Wiki 公司目录预期结构：
 
 Wiki 保持知识入口范围，不作为全量解析产物仓库：全量解析信息由 `/home/maoyd/finsight/pdf2md_web/results/<task_id>` 与 PostgreSQL `pdf2md` schema 承担。Wiki report 目录只保留报告正文、兼容语义层的 `document_full.json`、`report.json` 和轻量 `artifact_manifest.json`；manifest 记录核心产物路径、hash、schema/rule 版本，用于判断 Wiki/语义层/DB 是否过期。
 
-语义步骤会先运行规则层，再默认调用本地 Qwen3.6 生成 LLM 增强层；在设置页切换本地模型后，也可调用当前运行的 Gemma4。LLM 输出在 `companies/<company_id>/semantic/llm/<report_id>/`，包含 `enrichment.json`、`business_profile.json`、`claims.json`、`risks.json`、`events.json`、`review_queue.json` 和 `extraction_log.json`。该层只读取规则层 `segments/evidence/facts/claims`，不直接扫描全量 `document_full.json`，也不覆盖规则层事实。
+语义步骤会先运行规则层，再默认调用本地 Qwen3.6 生成 LLM 增强层。LLM 输出在 `companies/<company_id>/semantic/llm/<report_id>/`，包含 `enrichment.json`、`business_profile.json`、`claims.json`、`risks.json`、`events.json`、`review_queue.json` 和 `extraction_log.json`。该层只读取规则层 `segments/evidence/facts/claims`，不直接扫描全量 `document_full.json`，也不覆盖规则层事实。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | `GET` | `/api/workflow/task/{task_id}/status` | 检查核心产物包、Wiki、semantic、DB 状态与 stale 信息 |
 | `GET` | `/api/workflow/task/{task_id}/preflight` | 检查核心文件、脚本、数据库连接等预检项 |
 | `POST` | `/api/workflow/task/{task_id}/wiki-import` | 将报告入口和轻量 manifest 导入 Wiki |
-| `POST` | `/api/workflow/task/{task_id}/semantic` | 运行规则语义层，并按设置页本地模型配置调用 Qwen3.6 或 Gemma4 生成 LLM 增强层 |
+| `POST` | `/api/workflow/task/{task_id}/semantic` | 运行规则语义层，并默认调用本地 Qwen3.6 生成 LLM 增强层 |
 | `POST` | `/api/workflow/task/{task_id}/db-import` | 导入 PostgreSQL |
 | `POST` | `/api/workflow/task/{task_id}/run-remaining` | 后台顺序运行未就绪/已过期的 Wiki、语义层和 DB 步骤 |
 | `GET` | `/api/workflow/job/{job_id}` | 查询后台流水线任务状态 |
@@ -383,22 +340,7 @@ backend/.finsight/llm_settings.json
 
 普通聊天会自动触发宠物 `chat` 动作和成就检查。
 
-### 7.9 评测 API
-
-`routers/eval_e2e.py` 服务 KupasEval 或外部端到端评测。它会解析评测题目中的公司、年份和任务意图，优先复用 Wiki/解析/报告产物；可按请求参数选择是否触发慢链路补齐。
-
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| `GET` | `/api/eval/e2e/health` | 返回评测接口健康状态和数据根路径 |
-| `POST` | `/api/eval/e2e` | 输入题目，返回 `output`、`metadata` 和链路状态 |
-
-默认评测数据集位于：
-
-```text
-/home/maoyd/finsight/eval_datasets
-```
-
-### 7.10 早期规则型 Tracking API
+### 7.9 早期规则型 Tracking API
 
 `routers/tracking.py` 和 `agents/tracking/` 是早期规则型持续跟踪模块，与 `/api/tracking/chat/*` 共享前缀但用途不同。若后续重新挂载这些 REST API，默认也会读写 `WIKI_ROOT/companies/<公司>/tracking/`，与主 Wiki 展示目录保持一致。
 

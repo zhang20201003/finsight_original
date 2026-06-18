@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { gzipSync } from 'node:zlib'
 import { createProxyRules } from './proxy-config.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -37,6 +38,8 @@ const securityHeaders = {
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'strict-origin-when-cross-origin',
 }
+
+const compressibleExtensions = new Set(['.html', '.js', '.mjs', '.css', '.json', '.svg'])
 
 const hopByHopHeaders = new Set([
   'connection',
@@ -130,6 +133,47 @@ function safeFilePath(urlPath) {
   return filePath
 }
 
+function clientAcceptsGzip(req) {
+  return /\bgzip\b/.test(String(req.headers['accept-encoding'] || ''))
+}
+
+function compressedFilePath(filePath) {
+  const ext = path.extname(filePath).toLowerCase()
+  if (!compressibleExtensions.has(ext)) return null
+  return `${filePath}.gz`
+}
+
+function ensureCompressedFile(filePath, gzipPath, sourceStat) {
+  try {
+    const gzipStat = fs.statSync(gzipPath)
+    if (gzipStat.isFile() && gzipStat.mtimeMs >= sourceStat.mtimeMs) return true
+  } catch {
+    // Missing or stale compressed file; regenerate below.
+  }
+
+  try {
+    const payload = fs.readFileSync(filePath)
+    fs.writeFileSync(gzipPath, gzipSync(payload, { level: 6 }))
+    return true
+  } catch {
+    return false
+  }
+}
+
+function sendSimpleFile(req, res, filePath, stat, headers) {
+  res.writeHead(200, {
+    ...headers,
+    'content-length': stat.size,
+  })
+
+  if (req.method === 'HEAD') {
+    res.end()
+    return
+  }
+
+  fs.createReadStream(filePath).pipe(res)
+}
+
 function serveFile(req, res, filePath, cacheControl = 'public, max-age=3600') {
   fs.stat(filePath, (statError, stat) => {
     if (statError || !stat.isFile()) {
@@ -144,8 +188,24 @@ function serveFile(req, res, filePath, cacheControl = 'public, max-age=3600') {
       'content-type': contentType,
       'cache-control': cacheControl,
       'accept-ranges': 'bytes',
+      vary: 'Accept-Encoding',
     }
     const rangeHeader = req.headers.range
+
+    const gzipPath = compressedFilePath(filePath)
+    if (!rangeHeader && gzipPath && clientAcceptsGzip(req) && ensureCompressedFile(filePath, gzipPath, stat)) {
+      fs.stat(gzipPath, (gzipError, gzipStat) => {
+        if (gzipError || !gzipStat.isFile()) {
+          sendSimpleFile(req, res, filePath, stat, baseHeaders)
+          return
+        }
+        sendSimpleFile(req, res, gzipPath, gzipStat, {
+          ...baseHeaders,
+          'content-encoding': 'gzip',
+        })
+      })
+      return
+    }
 
     if (typeof rangeHeader === 'string') {
       const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim())

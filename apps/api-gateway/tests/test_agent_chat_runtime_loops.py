@@ -1,3 +1,5 @@
+import anyio
+
 from models import ChatMessage
 from services import agent_chat_runtime as runtime
 from services import hermes_client
@@ -92,9 +94,67 @@ def test_loop_history_sanitizer_replaces_bad_context():
 
     sanitized = runtime._sanitize_assistant_history_reply(text)
 
-    assert "系统已整理" in sanitized
+    assert "上一轮助手输出已因循环被系统截断" in sanitized
     assert "linear_page_scan_loop" in sanitized
     assert "第21页" not in sanitized
+
+
+def test_loop_polluted_history_is_not_sent_back_to_hermes():
+    polluted = (
+        "[系统已整理] 上一轮助手输出疑似进入循环，详细重复内容已从后续上下文中移除。"
+        "请基于当前用户问题重新定位数据，不要沿用上一轮的逐页扫描或重复搜索过程。\n\n"
+        "## 引用来源\n"
+        "[D1] source_type=wiki_document_links, file=semantic/document_links.json, "
+        "metric=(1).商誉账面原值, task_id=7dbc35a7-7626-4e81-810e-5dbb764434e0, "
+        "pdf_page=137, table_index=165, md_line=4186。"
+    )
+    messages = [
+        ChatMessage(id=1, session_id="loop-history-test", role="user", content="分析一下上汽集团商誉"),
+        ChatMessage(id=2, session_id="loop-history-test", role="assistant", content=polluted),
+        ChatMessage(id=3, session_id="loop-history-test", role="user", content="重新回答"),
+    ]
+
+    history = runtime.normalize_history(messages)
+
+    assert all("系统已整理" not in item["content"] for item in history)
+    assert all("source_type=wiki_document_links" not in item["content"] for item in history)
+    assert history == [{"role": "user", "content": "重新回答"}]
+
+
+def test_loop_polluted_history_payload_displays_stop_message_only():
+    polluted = (
+        "[系统已整理] 上一轮助手输出疑似进入循环，详细重复内容已从后续上下文中移除。"
+        "请基于当前用户问题重新定位数据，不要沿用上一轮的逐页扫描或重复搜索过程。\n\n"
+        "## 引用来源\n"
+        "[D1] source_type=wiki_document_links, file=semantic/document_links.json, "
+        "metric=(2).商誉减值准备, task_id=7dbc35a7-7626-4e81-810e-5dbb764434e0, "
+        "pdf_page=137, table_index=166, md_line=4196。"
+    )
+    message = ChatMessage(id=1, session_id="loop-history-payload-test", role="assistant", content=polluted)
+
+    payload = runtime._chat_message_payload(message)
+
+    assert payload["content"] == runtime.OUTPUT_LOOP_STOP_MESSAGE
+    assert "系统已整理" not in payload["content"]
+    assert "引用来源" not in payload["content"]
+    assert "source_type=wiki_document_links" not in payload["content"]
+
+
+def test_failed_loop_reply_is_saved_without_evidence_supplement():
+    polluted = (
+        "[系统已整理] 上一轮助手输出疑似进入循环，详细重复内容已从后续上下文中移除。"
+        "请基于当前用户问题重新定位数据，不要沿用上一轮的逐页扫描或重复搜索过程。\n\n"
+        "## 引用来源\n"
+        "[D1] source_type=wiki_document_links, file=semantic/document_links.json, "
+        "metric=(1).商誉账面原值, task_id=7dbc35a7-7626-4e81-810e-5dbb764434e0, "
+        "pdf_page=137, table_index=165, md_line=4186。"
+    )
+
+    reply = runtime._failed_run_reply_for_history(polluted)
+
+    assert reply == runtime.OUTPUT_LOOP_STOP_MESSAGE
+    assert "引用来源" not in reply
+    assert "source_type=wiki_document_links" not in reply
 
 
 def test_normal_financial_answer_is_not_flagged():
@@ -118,6 +178,28 @@ def test_runtime_evidence_normalization_is_shared_by_all_agent_exits():
     assert f"/api/pdf_page/{SH_BANK_TASK_ID}/134?format=html" in normalized
     assert f"/api/source/{SH_BANK_TASK_ID}/table/90?format=html" in normalized
     assert f"/api/pdf_page/{SH_BANK_TASK_ID}/135" not in normalized
+
+
+def test_replace_event_updates_active_run_snapshot_content():
+    async def run_case():
+        state = runtime.ActiveRunState(
+            profile="finsight_assistant",
+            session_id="replace-content-test",
+            run_id="run-replace-content-test",
+        )
+        runtime.ACTIVE_RUNS[("finsight_assistant", "replace-content-test")] = state
+        try:
+            await runtime._append_state_event(state, "delta", {"content": "原始引用"})
+            await runtime._append_state_event(state, "replace", {"content": "最终引用含PDF页"})
+            snapshot = runtime.get_active_run_snapshot("finsight_assistant", "replace-content-test")
+        finally:
+            runtime.ACTIVE_RUNS.pop(("finsight_assistant", "replace-content-test"), None)
+        return snapshot
+
+    snapshot = anyio.run(run_case)
+
+    assert snapshot["content"] == "最终引用含PDF页"
+    assert "原始引用" not in snapshot["content"]
 
 
 def test_active_run_snapshot_normalizes_content():
@@ -194,6 +276,20 @@ def test_note_detail_context_injects_metric_analysis_evidence():
     assert "PostgreSQL 补充底稿" not in prompt
 
 
+def test_note_detail_context_handles_assistant_style_prefix_for_goodwill_analysis():
+    prompt = runtime.build_session_contextual_input(
+        "我来分析光环新网2025年年度报告中的商誉情况",
+        profile="finsight_assistant",
+        session_id="halo-goodwill-prefix-test",
+    )
+
+    assert "后端从本地 Wiki 确定性解析出的附注表格行" in prompt
+    assert "（2）商誉减值准备" in prompt
+    assert "table_index=156" in prompt
+    assert "pdf_page=182" in prompt
+    assert "PostgreSQL 补充底稿" not in prompt
+
+
 def test_financial_evidence_guard_replaces_uncited_financial_reply():
     reply = runtime.enforce_financial_evidence_contract(
         "查询一下上汽集团的商誉构成",
@@ -201,12 +297,11 @@ def test_financial_evidence_guard_replaces_uncited_financial_reply():
         "上汽集团商誉构成在当前资料中无法直接获得。",
     )
 
-    assert "## 证据校验" in reply
     assert "## 引用来源" in reply
-    assert "source_type=wiki_document_links" in reply
-    assert "table_index=165" in reply
     assert "## 主要数据溯源补充" not in reply
     assert "## 主要数据引用来源" not in reply
+    assert "source_type=wiki_document_links" in reply
+    assert "table_index=165" in reply
 
 
 def test_financial_evidence_guard_keeps_structured_evidence_reply():
@@ -216,7 +311,35 @@ def test_financial_evidence_guard_keeps_structured_evidence_reply():
         "task_id=7dbc35a7-7626-4e81-810e-5dbb764434e0, pdf_page=137, table_index=165, md_line=4186。"
     )
 
-    assert runtime.enforce_financial_evidence_contract("查询一下上汽集团的商誉构成", None, cited) == cited
+    reply = runtime.enforce_financial_evidence_contract("查询一下上汽集团的商誉构成", None, cited)
+
+    assert cited in reply
+    assert reply.count("## 引用来源") == 1
+    assert "## 主要数据溯源补充" not in reply
+    assert "## 主要数据引用来源" not in reply
+    assert "source_type=wiki_document_links" in reply
+    assert "table_index=165" in reply
+
+
+def test_financial_evidence_guard_does_not_append_fulltext_when_reply_has_structured_sources():
+    cited = (
+        "## 结论\n"
+        "- 光环新网 2025 年商誉减值准备计提 863,685,624.45 元。\n\n"
+        "## 引用来源\n"
+        "[1] source_type=wiki_report_fulltext, file=reports/2025-annual/report.md, "
+        "metric=商誉减值, period=2025-annual, task_id=b6409cf4-f82a-4496-9d68-3592ebd19a49, "
+        "pdf_page=47, table_index=26, md_line=768。"
+    )
+
+    reply = runtime.enforce_financial_evidence_contract("分析光环新网2025年年度报告中的商誉情况", None, cited)
+
+    assert reply.count("## 引用来源") == 1
+    assert "## 主要数据溯源补充" not in reply
+    assert "## 主要数据引用来源" not in reply
+    assert "[D1]" not in reply
+    assert "table_index=26" in reply
+    assert "table_index=21" not in reply
+    assert "table_index=22" not in reply
 
 
 def test_financial_evidence_guard_dedupes_existing_complete_citations():
@@ -227,15 +350,6 @@ def test_financial_evidence_guard_dedupes_existing_complete_citations():
         "[1] source_type=wiki_document_links, file=semantic/document_links.json, metric=(1).商誉账面原值, "
         "task_id=7dbc35a7-7626-4e81-810e-5dbb764434e0, pdf_page=137, table_index=165, md_line=4186。\n"
         "[2] source_type=wiki_document_links, file=semantic/document_links.json, metric=(2).商誉减值准备, "
-        "task_id=7dbc35a7-7626-4e81-810e-5dbb764434e0, pdf_page=137, table_index=166, md_line=4196。\n\n"
-        "## 主要数据溯源补充\n"
-        "| 明细表 | 口径 | 来源 |\n"
-        "| --- | --- | --- |\n"
-        "| (1).商誉账面原值 | 单位=元 | task_id=7dbc35a7-7626-4e81-810e-5dbb764434e0, pdf_page=137, table_index=165, md_line=4186 |\n\n"
-        "## 主要数据引用来源\n"
-        "[D1] source_type=wiki_document_links, file=semantic/document_links.json, metric=(1).商誉账面原值, "
-        "task_id=7dbc35a7-7626-4e81-810e-5dbb764434e0, pdf_page=137, table_index=165, md_line=4186。\n"
-        "[D2] source_type=wiki_document_links, file=semantic/document_links.json, metric=(2).商誉减值准备, "
         "task_id=7dbc35a7-7626-4e81-810e-5dbb764434e0, pdf_page=137, table_index=166, md_line=4196。"
     )
 
@@ -406,6 +520,8 @@ def test_wiki_fulltext_fallback_searches_report_md_before_document_full():
 
 def test_session_context_uses_wiki_fulltext_before_postgres(monkeypatch):
     monkeypatch.setattr(runtime, "build_postgres_fallback_context", lambda message, context=None: "PG_FALLBACK_CONTEXT")
+    monkeypatch.setattr(runtime, "build_three_statement_core_context", lambda message, context=None: None)
+    monkeypatch.setattr(runtime, "build_statement_metric_context", lambda message, context=None: None)
 
     prompt = runtime.build_session_contextual_input(
         "上汽集团市场占有率是多少？",
@@ -576,3 +692,150 @@ def test_direct_human_capital_reply_keeps_midea_structured_table_trace():
     assert "/api/source/f4dead73-e0de-42b4-b1b7-d8cf217214ee/table/39?format=html" in normalized
     assert "pdf_page=57" not in normalized
     assert "table_index=28" not in normalized
+
+
+def test_human_efficiency_query_appends_metric_level_sources_for_basf():
+    assert runtime._resolve_company_dir("分析一下巴斯夫的人效").name == "GENBASF-BASF"
+    assert runtime._needs_financial_evidence_contract("分析一下巴斯夫的人效")
+
+    reply = runtime.enforce_financial_evidence_contract(
+        "分析一下巴斯夫的人效",
+        None,
+        "## 结论\n- BASF 人均营收约 €55.1 万/人。",
+    )
+    normalized = runtime.normalize_evidence_trace_for_display(reply)
+
+    assert "## 引用来源" in normalized
+    assert "## 财务指标溯源补充" not in normalized
+    assert "## 指标级引用来源" not in normalized
+    assert "source_type=wiki_report_table" in normalized
+    assert "metric=营业收入" in normalized
+    assert "metric=人力成本" in normalized
+    assert "metric=年末员工数" in normalized
+    assert "pdf_page=302, table_index=145" in normalized
+    assert "pdf_page=412, table_index=260" in normalized
+    assert "pdf_page=412, table_index=261" in normalized
+    assert "/api/source/03690a47-062e-42eb-9ad7-d609a87cf777/table/145?format=html" in normalized
+    assert "/api/source/03690a47-062e-42eb-9ad7-d609a87cf777/table/260?format=html" in normalized
+
+
+def test_multi_company_human_efficiency_context_includes_each_company_scope_and_basf_sources():
+    prompt = runtime.build_session_contextual_input(
+        "对比万华化学和巴斯夫的人效",
+        profile="finsight_assistant",
+        session_id="multi-company-human-efficiency-test",
+    )
+
+    assert [path.name for path in runtime._resolve_company_dirs("对比万华化学和巴斯夫的人效")] == [
+        "600309-万华化学",
+        "GENBASF-BASF",
+    ]
+    assert "本轮问题命中多家公司" in prompt
+    assert "company_id=600309-万华化学" in prompt
+    assert "company_id=GENBASF-BASF" in prompt
+    assert "task_id=f256875c-dad2-4fbf-9240-ef288fea0b0f" in prompt
+    assert "task_id=03690a47-062e-42eb-9ad7-d609a87cf777" in prompt
+    assert "metric=年末员工数" in prompt
+    assert "metric=应付职工薪酬" in prompt
+    assert "pdf_page=48, table_index=52" in prompt
+    assert "pdf_page=157, table_index=145" in prompt
+    assert "/api/source/f256875c-dad2-4fbf-9240-ef288fea0b0f/table/52?format=html" in prompt
+    assert "/api/source/f256875c-dad2-4fbf-9240-ef288fea0b0f/table/145?format=html" in prompt
+    assert "metric=人力成本" in prompt
+    assert "pdf_page=412, table_index=260" in prompt
+    assert "/api/source/03690a47-062e-42eb-9ad7-d609a87cf777/table/260?format=html" in prompt
+
+
+def test_empty_basf_evidence_trace_does_not_satisfy_evidence_contract():
+    empty_evidence_reply = (
+        "## 结论\n"
+        "- BASF evidence_index 和 pdf_refs 为空，因此无法溯源。\n\n"
+        "## 引用来源\n"
+        "[1] source_type=wiki_evidence, "
+        "file=/home/maoyd/wiki/companies/GENBASF-BASF/evidence/evidence_index.json, "
+        "company_id=GENBASF-BASF, task_id=03690a47-062e-42eb-9ad7-d609a87cf777, "
+        "evidence_count=0, pdf_page=未返回, table_index=未返回\n"
+    )
+
+    assert runtime._has_structured_evidence_trace(empty_evidence_reply) is False
+
+    reply = runtime.enforce_financial_evidence_contract(
+        "分析一下巴斯夫的人效",
+        None,
+        empty_evidence_reply,
+    )
+    normalized = runtime.normalize_evidence_trace_for_display(reply)
+
+    assert "source_type=wiki_report_table" in normalized
+    assert "metric=人力成本" in normalized
+    assert "pdf_page=412, table_index=260" in normalized
+    assert "/api/source/03690a47-062e-42eb-9ad7-d609a87cf777/table/260?format=html" in normalized
+
+
+def test_financial_answer_with_generic_citations_gets_primary_data_sources():
+    reply = runtime.enforce_financial_evidence_contract(
+        "上汽集团营业收入和净利润是多少",
+        None,
+        (
+            "## 结论\n"
+            "- 上汽集团营业收入和净利润如下。\n\n"
+            "## 引用来源\n"
+            "[1] source_type=wiki_metrics, file=metrics/three_statements.json, "
+            "task_id=7dbc35a7-7626-4e81-810e-5dbb764434e0, pdf_page=70, table_index=86, md_line=1850。"
+        ),
+    )
+    normalized = runtime.normalize_evidence_trace_for_display(reply)
+
+    assert normalized.count("## 引用来源") == 1
+    assert "## 主要数据溯源补充" not in normalized
+    assert "## 主要数据引用来源" not in normalized
+    assert "营业收入" in normalized
+    assert "净利润" in normalized
+    assert "task_id=7dbc35a7-7626-4e81-810e-5dbb764434e0" in normalized
+    assert "pdf_page=" in normalized
+    assert "table_index=" in normalized
+    assert "查看表格" in normalized
+
+
+def test_broad_financial_analysis_gets_core_metric_sources():
+    assert runtime._needs_financial_evidence_contract("分析一下上汽集团")
+
+    reply = runtime.enforce_financial_evidence_contract(
+        "分析一下上汽集团",
+        None,
+        "## 结论\n- 上汽集团经营表现需要结合收入、利润、现金流和资产负债结构判断。",
+    )
+
+    assert "## 引用来源" in reply
+    assert "## 主要数据溯源补充" not in reply
+    assert "## 主要数据引用来源" not in reply
+    assert "利润表" in reply
+    assert "现金流量表" in reply
+    assert "资产负债表" in reply
+    assert "source_type=wiki_metrics" in reply
+
+
+def test_fulltext_financial_fact_gets_primary_data_sources():
+    reply = runtime.enforce_financial_evidence_contract(
+        "上汽集团市场占有率是多少？",
+        None,
+        "## 结论\n- 上汽集团市场占有率为 13.1%。",
+    )
+
+    assert "## 引用来源" in reply
+    assert "## 主要数据溯源补充" not in reply
+    assert "## 主要数据引用来源" not in reply
+    assert "市场占有率" in reply
+    assert "source_type=wiki_report_fulltext" in reply
+    assert "md_line=184" in reply
+
+
+def test_wiki_fulltext_fallback_requires_specific_terms_for_halo_goodwill():
+    result = runtime._wiki_fulltext_fallback_result("分析光环新网2025年年度报告中的商誉情况", None)
+
+    assert result is not None
+    rows = result.get("rows") or []
+    assert rows
+    assert any(row.get("table_index") == 26 for row in rows)
+    assert {row.get("pdf_page") for row in rows}.isdisjoint({24, 34, 45})
+    assert {row.get("table_index") for row in rows}.isdisjoint({11, 21, 22})

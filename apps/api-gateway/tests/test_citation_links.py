@@ -14,6 +14,7 @@ KINGFA_TASK_ID = "23658e24-111e-4399-8c0b-e42c41eeb943"
 MIDEA_TASK_ID = "f4dead73-e0de-42b4-b1b7-d8cf217214ee"
 SABIC_TASK_ID = "914d6a5a-9aed-47ab-b4ae-a380a9b95253"
 BASF_TASK_ID = "03690a47-062e-42eb-9ad7-d609a87cf777"
+WANHUA_TASK_ID = "f256875c-dad2-4fbf-9240-ef288fea0b0f"
 
 
 def test_report_md_line_uses_markdown_page_anchor():
@@ -317,3 +318,27 @@ def test_report_markdown_citation_treats_out_of_range_page_as_possible_line_anch
     assert f"/api/source/{BASF_TASK_ID}/table/70?format=html" in cleaned
     assert "pdf_page=2437" not in cleaned
     assert f"/api/pdf_page/{BASF_TASK_ID}/2437" not in cleaned
+
+
+def test_multi_company_citations_resolve_each_line_by_own_task_id():
+    text = f"""## 修正后的引用来源
+
+### 万华化学（task_id: {WANHUA_TASK_ID}）
+
+[1] source_type=wiki_metrics, file=metrics/three_statements.json, metric=利润表核心数据, period=2025-annual, task_id={WANHUA_TASK_ID}, pdf_page=83, table_index=83, md_line=2099。
+
+### 巴斯夫（task_id: {BASF_TASK_ID}）
+
+[5] source_type=wiki_report_table, file=reports/2025-annual/report.md, metric=营业收入, period=2025-annual, task_id={BASF_TASK_ID}, pdf_page=157, table_index=145, md_line=4331。
+[6] source_type=wiki_report_table, file=reports/2025-annual/report.md, metric=人力成本(Personnel expenses), period=2025-annual, task_id={BASF_TASK_ID}, pdf_page=227, table_index=260, md_line=6434。
+"""
+
+    cleaned = append_missing_pdf_source_links(text)
+
+    basf_block = cleaned.split("### 巴斯夫", 1)[1]
+    assert f"task_id={BASF_TASK_ID}" in basf_block
+    assert f"/api/pdf_page/{BASF_TASK_ID}/" in basf_block
+    assert f"/api/source/{BASF_TASK_ID}/page/" in basf_block
+    assert f"/api/source/{BASF_TASK_ID}/table/260?format=html" in basf_block
+    assert f"/api/pdf_page/{WANHUA_TASK_ID}/" not in basf_block
+    assert f"/api/source/{WANHUA_TASK_ID}/" not in basf_block

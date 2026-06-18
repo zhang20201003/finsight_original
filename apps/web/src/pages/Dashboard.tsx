@@ -14,6 +14,7 @@ import {
   TrendingUp,
 } from 'lucide-react'
 import { Link } from 'react-router-dom'
+import { fetchWithAuth } from '../lib/fetchWithAuth'
 
 interface WikiCompany {
   code: string
@@ -103,7 +104,7 @@ export default function Dashboard() {
   const [recentLoading, setRecentLoading] = useState(true)
 
   useEffect(() => {
-    fetch('/api/wiki/companies/list')
+    fetchWithAuth('/api/wiki/companies/list')
       .then((r) => {
         if (!r.ok) throw new Error(String(r.status))
         return r.json()
@@ -113,7 +114,7 @@ export default function Dashboard() {
       .finally(() => setLoading(false))
 
     const limit = localStorage.getItem('recent_task_limit') || '8'
-    fetch(`/api/wiki/companies/recent-results?limit=${encodeURIComponent(limit)}`)
+    fetchWithAuth(`/api/wiki/companies/recent-results?limit=${encodeURIComponent(limit)}`)
       .then((r) => {
         if (!r.ok) throw new Error(String(r.status))
         return r.json()

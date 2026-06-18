@@ -1,19 +1,44 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Search, Bell, Menu, Loader2, FileText, CheckCheck, Download, Sparkles, LogOut } from 'lucide-react'
 import { useAuth } from '../../pages/Login'
+import { apiJson } from '../../lib/apiClient'
 
 interface TopbarProps { sidebarCollapsed: boolean; onMenuClick: () => void; onSidebarToggle: () => void }
 interface SearchResult { id: string; type: string; typeLabel: string; code: string; name: string; filename: string; pageUrl: string; mtime: string }
 interface PdfTask { task_id: string; filename: string; status: string; stage?: string; created_at: string; markdown_ready?: boolean }
 interface DownloadedReport { id: string; company: string; category: string; filename: string; relativePath: string; mtime: string }
+interface WorkspaceArtifact { id: number | string; type: string; key?: string; title: string; path: string; source?: string; createdAt?: string; created_at?: string }
 
 type NoticeKind = 'agent' | 'parse' | 'download'
 type Notice = { id: string; kind: NoticeKind; title: string; body: string; time: string; to: string }
 
 const READ_NOTICE_KEY = 'finsight_read_notice_ids'
 const NOTICE_BASELINE_KEY = 'finsight_notice_baseline_ready'
+const NOTICES_INITIAL_DELAY_MS = 5000
 const TERMINAL_DONE = new Set(['completed', 'success', 'done', 'finished'])
+
+function scheduleTopbarIdleWork(callback: () => void) {
+  if (typeof window === 'undefined') return () => {}
+  let cancelled = false
+  let idleId = 0
+  const timerId = window.setTimeout(() => {
+    if (cancelled) return
+    if ('requestIdleCallback' in window) {
+      idleId = window.requestIdleCallback(() => {
+        if (!cancelled) callback()
+      }, { timeout: 3000 })
+    } else {
+      callback()
+    }
+  }, NOTICES_INITIAL_DELAY_MS)
+
+  return () => {
+    cancelled = true
+    window.clearTimeout(timerId)
+    if (idleId && 'cancelIdleCallback' in window) window.cancelIdleCallback(idleId)
+  }
+}
 
 function formatTime(value: string) {
   const date = new Date(value)
@@ -35,6 +60,35 @@ function cleanFilename(value = '') {
   return value.replace(/\.pdf$/i, '').replace(/\.html$/i, '')
 }
 
+function roleLabel(role?: string) {
+  return ({
+    super_admin: '超级管理员',
+    admin: '管理员',
+    analyst: '分析师',
+    reviewer: '复核员',
+    viewer: '普通用户',
+  } as Record<string, string>)[role || ''] || role || '用户'
+}
+
+function isAdminRole(role?: string) {
+  return role === 'admin' || role === 'super_admin'
+}
+
+function artifactKind(item: WorkspaceArtifact): NoticeKind {
+  const type = (item.type || '').toLowerCase()
+  if (type.includes('download')) return 'download'
+  if (type.includes('parse')) return 'parse'
+  return 'agent'
+}
+
+function artifactTarget(item: WorkspaceArtifact) {
+  const kind = artifactKind(item)
+  if (kind === 'download') return `/search?download=${encodeURIComponent(item.path || item.key || '')}`
+  if (kind === 'parse') return `/parse?task=${encodeURIComponent(item.key || item.path || '')}`
+  if (item.path?.startsWith('/')) return item.path
+  return '/analysis'
+}
+
 export default function Topbar({ sidebarCollapsed, onMenuClick, onSidebarToggle }: TopbarProps) {
   const navigate = useNavigate()
   const { user, logout } = useAuth()
@@ -48,6 +102,9 @@ export default function Topbar({ sidebarCollapsed, onMenuClick, onSidebarToggle 
   const [readIds, setReadIds] = useState<string[]>(readNoticeIds)
   const [notices, setNotices] = useState<Notice[]>([])
   const [noticeLoading, setNoticeLoading] = useState(false)
+  const noticesLoadedRef = useRef(false)
+  const noticeRequestIdRef = useRef(0)
+  const globalNotices = isAdminRole(user?.role)
 
   useEffect(() => { localStorage.setItem(READ_NOTICE_KEY, JSON.stringify(readIds)) }, [readIds])
   useEffect(() => {
@@ -62,83 +119,115 @@ export default function Topbar({ sidebarCollapsed, onMenuClick, onSidebarToggle 
     document.addEventListener('mousedown', onDown)
     return () => document.removeEventListener('mousedown', onDown)
   }, [])
-  useEffect(() => {
-    let ignore = false
+  const loadTaskNotices = useCallback(async (options: { showLoading?: boolean } = {}) => {
+    const requestId = ++noticeRequestIdRef.current
+    const showLoading = options.showLoading !== false
+    if (showLoading) setNoticeLoading(true)
 
-    async function loadTaskNotices() {
-      setNoticeLoading(true)
-      try {
-        const [agentRes, parseRes, downloadRes] = await Promise.allSettled([
-          fetch('/api/wiki/companies/recent-results?limit=40'),
-          fetch('/pdfapi/tasks'),
-          fetch('/api/downloads/reports?limit=40'),
-        ])
-
-        const next: Notice[] = []
-
-        if (agentRes.status === 'fulfilled' && agentRes.value.ok) {
-          const data = await agentRes.value.json()
-          for (const item of data.results || []) {
-            next.push({
-              id: `agent:${item.id}`,
-              kind: 'agent',
-              title: `${item.name} ${item.typeLabel}已完成`,
-              body: cleanFilename(item.filename),
-              time: item.mtime,
-              to: item.pageUrl,
-            })
-          }
-        }
-
-        if (parseRes.status === 'fulfilled' && parseRes.value.ok) {
-          const data = await parseRes.value.json()
-          for (const task of (data.tasks || []) as PdfTask[]) {
-            const status = task.status || task.stage || ''
-            if (!task.markdown_ready && !TERMINAL_DONE.has(status)) continue
-            next.push({
-              id: `parse:${task.task_id}`,
-              kind: 'parse',
-              title: 'PDF 解析已完成',
-              body: cleanFilename(task.filename),
-              time: task.created_at,
-              to: `/parse?task=${encodeURIComponent(task.task_id)}`,
-            })
-          }
-        }
-
-        if (downloadRes.status === 'fulfilled' && downloadRes.value.ok) {
-          const data = await downloadRes.value.json()
-          for (const report of (data.reports || []) as DownloadedReport[]) {
-            next.push({
-              id: `download:${report.id}`,
-              kind: 'download',
-              title: `${report.company} PDF 下载完成`,
-              body: `${report.category} · ${cleanFilename(report.filename)}`,
-              time: report.mtime,
-              to: `/search?download=${encodeURIComponent(report.relativePath)}`,
-            })
-          }
-        }
+    try {
+      if (!globalNotices) {
+        const data = await apiJson<{ artifacts: WorkspaceArtifact[] }>('/api/workspace/artifacts')
+        const next = (data.artifacts || []).map((item) => ({
+          id: `workspace:${item.type}:${item.id}`,
+          kind: artifactKind(item),
+          title: item.title || '个人任务已完成',
+          body: item.source || item.type || 'workspace',
+          time: item.createdAt || item.created_at || '',
+          to: artifactTarget(item),
+        } satisfies Notice))
 
         next.sort((a, b) => new Date(b.time).getTime() - new Date(a.time).getTime())
-        if (!ignore) {
-          if (localStorage.getItem(NOTICE_BASELINE_KEY) !== '1') {
-            setReadIds((current) => Array.from(new Set([...current, ...next.map((notice) => notice.id)])))
-            localStorage.setItem(NOTICE_BASELINE_KEY, '1')
-          }
-          setNotices(next)
-        }
-      } catch {
-        if (!ignore) setNotices([])
-      } finally {
-        if (!ignore) setNoticeLoading(false)
+        if (requestId !== noticeRequestIdRef.current) return
+        noticesLoadedRef.current = true
+        setNotices(next)
+        return
       }
-    }
 
-    loadTaskNotices()
-    const timer = window.setInterval(loadTaskNotices, 30000)
-    return () => { ignore = true; window.clearInterval(timer) }
-  }, [])
+      const [agentRes, parseRes, downloadRes] = await Promise.allSettled([
+        fetch('/api/wiki/companies/recent-results?limit=40'),
+        fetch('/pdfapi/tasks'),
+        fetch('/api/downloads/reports?limit=40'),
+      ])
+
+      const next: Notice[] = []
+
+      if (agentRes.status === 'fulfilled' && agentRes.value.ok) {
+        const data = await agentRes.value.json()
+        for (const item of data.results || []) {
+          next.push({
+            id: `agent:${item.id}`,
+            kind: 'agent',
+            title: `${item.name} ${item.typeLabel}已完成`,
+            body: cleanFilename(item.filename),
+            time: item.mtime,
+            to: item.pageUrl,
+          })
+        }
+      }
+
+      if (parseRes.status === 'fulfilled' && parseRes.value.ok) {
+        const data = await parseRes.value.json()
+        for (const task of (data.tasks || []) as PdfTask[]) {
+          const status = task.status || task.stage || ''
+          if (!task.markdown_ready && !TERMINAL_DONE.has(status)) continue
+          next.push({
+            id: `parse:${task.task_id}`,
+            kind: 'parse',
+            title: 'PDF 解析已完成',
+            body: cleanFilename(task.filename),
+            time: task.created_at,
+            to: `/parse?task=${encodeURIComponent(task.task_id)}`,
+          })
+        }
+      }
+
+      if (downloadRes.status === 'fulfilled' && downloadRes.value.ok) {
+        const data = await downloadRes.value.json()
+        for (const report of (data.reports || []) as DownloadedReport[]) {
+          next.push({
+            id: `download:${report.id}`,
+            kind: 'download',
+            title: `${report.company} PDF 下载完成`,
+            body: `${report.category} · ${cleanFilename(report.filename)}`,
+            time: report.mtime,
+            to: `/search?download=${encodeURIComponent(report.relativePath)}`,
+          })
+        }
+      }
+
+      next.sort((a, b) => new Date(b.time).getTime() - new Date(a.time).getTime())
+
+      if (requestId !== noticeRequestIdRef.current) return
+
+      if (localStorage.getItem(NOTICE_BASELINE_KEY) !== '1') {
+        setReadIds((current) => Array.from(new Set([...current, ...next.map((notice) => notice.id)])))
+        localStorage.setItem(NOTICE_BASELINE_KEY, '1')
+      }
+      noticesLoadedRef.current = true
+      setNotices(next)
+    } catch {
+      if (requestId === noticeRequestIdRef.current) setNotices([])
+    } finally {
+      if (requestId === noticeRequestIdRef.current) setNoticeLoading(false)
+    }
+  }, [globalNotices])
+
+  useEffect(() => {
+    const runQuietly = () => { loadTaskNotices({ showLoading: false }).catch(() => {}) }
+    const timer = window.setInterval(runQuietly, 30000)
+    const cancelInitialLoad = scheduleTopbarIdleWork(runQuietly)
+
+    return () => {
+      window.clearInterval(timer)
+      cancelInitialLoad()
+      noticeRequestIdRef.current += 1
+    }
+  }, [loadTaskNotices])
+
+  useEffect(() => {
+    if (!openNotices || noticeLoading || noticesLoadedRef.current) return
+    loadTaskNotices().catch(() => {})
+  }, [loadTaskNotices, noticeLoading, openNotices])
   useEffect(() => {
     const controller = new AbortController()
     const text = query.trim()
@@ -290,6 +379,16 @@ export default function Topbar({ sidebarCollapsed, onMenuClick, onSidebarToggle 
             </div>
           )}
         </div>
+        {user && (
+          <button
+            onClick={() => navigate('/account')}
+            className="hidden h-10 items-center gap-2 rounded-lg px-2 text-sm font-semibold text-text-muted transition hover:text-text focus:outline-none focus:ring-4 focus:ring-primary/10 sm:inline-flex"
+            title="我的账户"
+          >
+            <span className="hidden max-w-[140px] truncate xl:inline">{user.full_name || user.username}</span>
+            <span className="hidden rounded-full bg-bg px-2 py-0.5 text-xs text-text-muted lg:inline">{roleLabel(user.role)}</span>
+          </button>
+        )}
         {user && (
           <button
             onClick={handleLogout}

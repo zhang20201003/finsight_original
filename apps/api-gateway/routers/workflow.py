@@ -14,6 +14,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 
 from services.llm_settings import load_llm_settings
+from services.security_utils import validate_table_name
 
 router = APIRouter(prefix="/workflow", tags=["workflow"])
 
@@ -614,6 +615,165 @@ def _filter_report(items: list[dict], report_id: str) -> list[dict]:
     return [item for item in items if (item or {}).get("report_id") != report_id]
 
 
+def _int_or_none(value) -> int | None:
+    try:
+        if value in (None, ""):
+            return None
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _public_evidence_urls(builder, task_id: str, page: int | None, table_index: int | None) -> dict:
+    urls = builder.evidence_urls(task_id, page, table_index)
+    if not isinstance(urls, dict):
+        urls = {}
+    return {
+        "open_pdf_page_url": urls.get("open_pdf_page_url") or "",
+        "open_source_page_url": urls.get("open_source_page_url") or "",
+        "open_source_table_url": urls.get("open_source_table_url") or "",
+    }
+
+
+def _pdf_ref_key(ref: dict) -> tuple:
+    return (
+        ref.get("company_id"),
+        ref.get("report_id"),
+        ref.get("task_id"),
+        _int_or_none(ref.get("pdf_page_number") or ref.get("pdf_page")),
+        _int_or_none(ref.get("table_index")),
+        _int_or_none(ref.get("md_line") or ref.get("line")),
+        ref.get("source_type") or ref.get("source_kind") or "",
+    )
+
+
+def _append_pdf_ref(refs: list[dict], seen: set[tuple], ref: dict) -> None:
+    if not ref.get("task_id"):
+        return
+    page = _int_or_none(ref.get("pdf_page_number") or ref.get("pdf_page"))
+    table_index = _int_or_none(ref.get("table_index"))
+    if page is None and table_index is None:
+        return
+    ref["pdf_page_number"] = page
+    ref["table_index"] = table_index
+    key = _pdf_ref_key(ref)
+    if key in seen:
+        return
+    seen.add(key)
+    refs.append(ref)
+
+
+def _build_pdf_refs_from_import(
+    builder,
+    *,
+    identity: dict,
+    report_id: str,
+    task_id: str,
+    evidence: list[dict],
+    report_json: dict | None = None,
+    row: dict | None = None,
+) -> list[dict]:
+    """Build report-level PDF/source/table refs from every available import artifact.
+
+    `evidence_index.json` is sparse for generic PDFs. The table index in
+    `quality_report.json` / `report.json` is the stable minimum contract for
+    source traceability, so always mirror table anchors into `pdf_refs.json`.
+    """
+    company_id = identity.get("company_id")
+    refs: list[dict] = []
+    seen: set[tuple] = set()
+
+    for item in evidence or []:
+        if not isinstance(item, dict):
+            continue
+        page = _int_or_none(item.get("pdf_page_number") or item.get("pdf_page"))
+        table_index = _int_or_none(item.get("table_index"))
+        ref = {
+            "company_id": item.get("company_id") or company_id,
+            "report_id": item.get("report_id") or report_id,
+            "task_id": item.get("task_id") or task_id,
+            "pdf_page_number": page,
+            "table_index": table_index,
+            "md_line": _int_or_none(item.get("md_line") or item.get("line")),
+            "source_type": item.get("source_type") or item.get("source_kind") or "wiki_evidence",
+            "metric": item.get("metric_name") or item.get("metric_key") or item.get("canonical_name"),
+        }
+        ref.update(_public_evidence_urls(builder, ref["task_id"], page, table_index))
+        _append_pdf_ref(refs, seen, ref)
+
+    table_sources: list[tuple[str, list]] = []
+    tables = (report_json or {}).get("tables") if isinstance(report_json, dict) else None
+    if isinstance(tables, list):
+        table_sources.append(("report_json_table", tables))
+    quality_tables = ((row or {}).get("quality") or {}).get("table_index") if isinstance(row, dict) else None
+    if isinstance(quality_tables, list):
+        table_sources.append(("quality_table_index", quality_tables))
+    enhanced_tables = ((row or {}).get("enhanced") or {}).get("tables") if isinstance(row, dict) else None
+    if isinstance(enhanced_tables, list):
+        table_sources.append(("content_list_enhanced_table", enhanced_tables))
+
+    for source_type, tables in table_sources:
+        for table in tables:
+            if not isinstance(table, dict):
+                continue
+            page = _int_or_none(table.get("pdf_page_number") or table.get("pdf_page"))
+            table_index = _int_or_none(table.get("table_index"))
+            ref = {
+                "company_id": company_id,
+                "report_id": report_id,
+                "task_id": task_id,
+                "pdf_page_number": page,
+                "table_index": table_index,
+                "md_line": _int_or_none(table.get("md_line") or table.get("line") or table.get("markdown_line")),
+                "source_type": source_type,
+                "heading": table.get("heading") or table.get("title") or table.get("canonical_name"),
+                "preview": str(table.get("preview") or "")[:500],
+            }
+            ref.update(_public_evidence_urls(builder, task_id, page, table_index))
+            _append_pdf_ref(refs, seen, ref)
+
+    refs.sort(
+        key=lambda item: (
+            _int_or_none(item.get("pdf_page_number")) or 10**9,
+            _int_or_none(item.get("table_index")) or 10**9,
+            _int_or_none(item.get("md_line")) or 10**9,
+            str(item.get("source_type") or ""),
+        )
+    )
+    return refs
+
+
+def _write_report_pdf_refs(
+    builder,
+    *,
+    company_dir: Path,
+    identity: dict,
+    report_id: str,
+    task_id: str,
+    evidence: list[dict],
+    report_json: dict,
+    row: dict,
+) -> list[dict]:
+    pdf_refs = _build_pdf_refs_from_import(
+        builder,
+        identity=identity,
+        report_id=report_id,
+        task_id=task_id,
+        evidence=evidence,
+        report_json=report_json,
+        row=row,
+    )
+    old_refs_payload = _read_json(company_dir / "evidence" / "pdf_refs.json", {"refs": []})
+    merged_refs = _filter_report(old_refs_payload.get("refs") or [], report_id) + pdf_refs
+    builder.write_json(company_dir / "evidence" / "pdf_refs.json", {
+        "schema_version": 1,
+        "company_id": identity["company_id"],
+        "refs": merged_refs,
+        "generated_at": builder.now_iso(),
+    })
+    return pdf_refs
+
+
 LEGACY_METRIC_PATHS = {
     "three_statements": "metrics/three_statements.json",
     "key_metrics": "metrics/key_metrics.json",
@@ -789,10 +949,12 @@ def _update_catalogs(
 
 
 def _sqlite_table_columns(cur: sqlite3.Cursor, table: str) -> list[str]:
+    table = validate_table_name(table)
     return [row[1] for row in cur.execute(f"pragma table_info({table})").fetchall()]
 
 
 def _sqlite_insert_dynamic(cur: sqlite3.Cursor, table: str, values: dict, *, skip: set[str] | None = None) -> None:
+    table = validate_table_name(table)
     skip = skip or set()
     columns = [column for column in _sqlite_table_columns(cur, table) if column not in skip]
     if not columns:
@@ -1280,12 +1442,16 @@ def _import_task_to_generic_wiki(task_id: str) -> dict:
         "images": merged_images,
         "generated_at": builder.now_iso(),
     })
-    builder.write_json(company_dir / "evidence" / "pdf_refs.json", {
-        "schema_version": 1,
-        "company_id": identity["company_id"],
-        "refs": [],
-        "generated_at": builder.now_iso(),
-    })
+    pdf_refs = _write_report_pdf_refs(
+        builder,
+        company_dir=company_dir,
+        identity=identity,
+        report_id=row["report_id"],
+        task_id=row["task_id"],
+        evidence=evidence,
+        report_json=report_json,
+        row=row,
+    )
 
     company_json = {
         "schema_version": 1,
@@ -1341,6 +1507,7 @@ def _import_task_to_generic_wiki(task_id: str) -> dict:
         "importRoute": "generic_non_a_share",
         "status": report_json.get("status") or "ready",
         "warnings": row.get("warnings") or [],
+        "pdfRefsCount": len(pdf_refs),
         "wiki": _wiki_import_status(task_id),
     }
 
@@ -1501,28 +1668,16 @@ def _import_task_to_wiki(task_id: str) -> dict:
         "generated_at": builder.now_iso(),
     })
 
-    pdf_refs = []
-    for item in evidence:
-        if not item.get("pdf_page_number") and not item.get("table_index"):
-            continue
-        ref = {
-            "company_id": identity["company_id"],
-            "report_id": row["report_id"],
-            "task_id": row["task_id"],
-            "pdf_page_number": item.get("pdf_page_number"),
-            "table_index": item.get("table_index"),
-            "md_line": item.get("md_line"),
-        }
-        ref.update(builder.evidence_urls(row["task_id"], item.get("pdf_page_number"), item.get("table_index")))
-        pdf_refs.append(ref)
-    old_refs_payload = _read_json(company_dir / "evidence" / "pdf_refs.json", {"refs": []})
-    merged_refs = _filter_report(old_refs_payload.get("refs") or [], row["report_id"]) + pdf_refs
-    builder.write_json(company_dir / "evidence" / "pdf_refs.json", {
-        "schema_version": 1,
-        "company_id": identity["company_id"],
-        "refs": merged_refs,
-        "generated_at": builder.now_iso(),
-    })
+    pdf_refs = _write_report_pdf_refs(
+        builder,
+        company_dir=company_dir,
+        identity=identity,
+        report_id=row["report_id"],
+        task_id=row["task_id"],
+        evidence=evidence,
+        report_json=report_json,
+        row=row,
+    )
 
     company_json = {
         "schema_version": 1,
@@ -1560,6 +1715,7 @@ def _import_task_to_wiki(task_id: str) -> dict:
         "storagePolicy": "lightweight_manifest_only",
         "status": report_json.get("status") or "ready",
         "warnings": row.get("warnings") or [],
+        "pdfRefsCount": len(pdf_refs),
         "naming": naming_check,
         "derived": derived_check,
         "wiki": _wiki_import_status(task_id),

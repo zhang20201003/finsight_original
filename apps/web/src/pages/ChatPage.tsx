@@ -38,6 +38,8 @@ export default function ChatPage() {
   const {
     messages,
     sessions,
+    loadingSessions,
+    sessionsLoaded,
     input,
     setInput,
     sending,
@@ -109,8 +111,9 @@ export default function ChatPage() {
   }
 
   const showHistory = async () => {
-    const list = await loadSessions()
     setHistoryOpen(true)
+    setHistoryNotice('正在加载历史会话...')
+    const list = await loadSessions()
     setHistoryNotice(list.length ? `已找到 ${list.length} 个历史会话` : '当前没有历史会话')
   }
 
@@ -161,6 +164,8 @@ export default function ChatPage() {
       {historyOpen && (
         <SessionHistoryList
           sessions={sessions}
+          loading={loadingSessions}
+          loaded={sessionsLoaded}
           onSelect={openSession}
           onClose={() => setHistoryOpen(false)}
         />

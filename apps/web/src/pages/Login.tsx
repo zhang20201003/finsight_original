@@ -1,4 +1,4 @@
-import React, { useState, createContext, useContext, useEffect } from 'react';
+import React, { useState, createContext, useContext, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiJson } from '../lib/apiClient';
 
@@ -7,12 +7,14 @@ interface LoginFormData {
   password: string;
 }
 
-interface User {
+export interface User {
   id: number;
   username: string;
   email: string;
   full_name: string;
   role: string;
+  approval_status?: string;
+  is_active?: boolean;
 }
 
 interface LoginResponse {
@@ -32,6 +34,7 @@ export function LoginPage() {
   const [error, setError] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
+  const { login } = useAuth();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -39,17 +42,8 @@ export function LoginPage() {
     setLoading(true);
 
     try {
-      const data = await apiJson<LoginResponse>('/api/auth/login', {
-        method: 'POST',
-        body: formData,
-      });
-
-      // 保存令牌和用户信息
-      localStorage.setItem('access_token', data.access_token);
-      localStorage.setItem('user', JSON.stringify(data.user));
-
-      // 跳转到主页
-      navigate('/');
+      await login(formData.username, formData.password);
+      navigate('/', { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : '登录失败，请重试');
     } finally {
@@ -124,6 +118,25 @@ export function LoginPage() {
               {loading ? '登录中...' : '登录'}
             </button>
           </div>
+
+          <div className="relative">
+            <div className="absolute inset-0 flex items-center">
+              <div className="w-full border-t border-gray-300"></div>
+            </div>
+            <div className="relative flex justify-center text-sm">
+              <span className="px-2 bg-white text-gray-500">或</span>
+            </div>
+          </div>
+
+          <div>
+            <button
+              type="button"
+              onClick={() => navigate('/register')}
+              className="group relative w-full flex justify-center py-3 px-4 border-2 border-indigo-600 text-sm font-medium rounded-lg text-indigo-600 bg-white hover:bg-indigo-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 transition-colors"
+            >
+              创建新账户
+            </button>
+          </div>
         </form>
 
         <div className="mt-6 border-t border-gray-200 pt-6">
@@ -158,64 +171,111 @@ interface AuthContextType {
   user: User | null;
   token: string | null;
   login: (username: string, password: string) => Promise<void>;
+  setSession: (accessToken: string, nextUser: User) => void;
   logout: () => void;
   hasPermission: (permission: string) => boolean;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
-  const [token, setToken] = useState<string | null>(null);
+const rolePermissions: Record<string, string[]> = {
+  super_admin: ['*'],
+  admin: ['user.manage', 'report.*', 'company.*', 'audit.view', 'system.config'],
+  analyst: ['report.create', 'report.edit', 'report.view', 'company.view'],
+  reviewer: ['report.view', 'report.review', 'company.view'],
+  viewer: ['report.view', 'company.view'],
+};
 
-  useEffect(() => {
-    // 从localStorage恢复登录状态
+function readStoredSession(): { token: string; user: User } | null {
+  try {
     const savedToken = localStorage.getItem('access_token');
     const savedUser = localStorage.getItem('user');
 
-    if (savedToken && savedUser) {
-      setToken(savedToken);
-      setUser(JSON.parse(savedUser));
-    }
+    if (!savedToken || !savedUser) return null;
+
+    return {
+      token: savedToken,
+      user: JSON.parse(savedUser) as User,
+    };
+  } catch {
+    localStorage.removeItem('access_token');
+    localStorage.removeItem('user');
+    return null;
+  }
+}
+
+export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const [user, setUser] = useState<User | null>(() => readStoredSession()?.user ?? null);
+  const [token, setToken] = useState<string | null>(() => readStoredSession()?.token ?? null);
+
+  useEffect(() => {
+    const savedSession = readStoredSession();
+    setToken(savedSession?.token ?? null);
+    setUser(savedSession?.user ?? null);
   }, []);
 
-  const login = async (username: string, password: string) => {
+  useEffect(() => {
+    const savedToken = localStorage.getItem('access_token');
+    if (!savedToken) return;
+    let ignore = false;
+    apiJson<User>('/api/auth/me')
+      .then((freshUser) => {
+        if (ignore) return;
+        setUser(freshUser);
+        localStorage.setItem('user', JSON.stringify(freshUser));
+      })
+      .catch(() => {
+        if (ignore) return;
+        setToken(null);
+        setUser(null);
+        localStorage.removeItem('access_token');
+        localStorage.removeItem('user');
+      });
+    return () => { ignore = true; };
+  }, []);
+
+  const setSession = useCallback((accessToken: string, nextUser: User) => {
+    setToken(accessToken);
+    setUser(nextUser);
+    localStorage.setItem('access_token', accessToken);
+    localStorage.setItem('user', JSON.stringify(nextUser));
+  }, []);
+
+  const login = useCallback(async (username: string, password: string) => {
     const data = await apiJson<LoginResponse>('/api/auth/login', {
       method: 'POST',
       body: { username, password },
     });
 
-    setToken(data.access_token);
-    setUser(data.user);
-    localStorage.setItem('access_token', data.access_token);
-    localStorage.setItem('user', JSON.stringify(data.user));
-  };
+    setSession(data.access_token, data.user);
+  }, [setSession]);
 
-  const logout = () => {
+  const logout = useCallback(() => {
     setToken(null);
     setUser(null);
     localStorage.removeItem('access_token');
     localStorage.removeItem('user');
-  };
+  }, []);
 
-  const hasPermission = (permission: string): boolean => {
+  const hasPermission = useCallback((permission: string): boolean => {
     if (!user) return false;
-
-    const rolePermissions: Record<string, string[]> = {
-      super_admin: ['*'],
-      admin: ['user.manage', 'report.*', 'company.*', 'audit.view'],
-      analyst: ['report.create', 'report.edit', 'report.view', 'company.view'],
-      reviewer: ['report.view', 'report.review', 'company.view'],
-      viewer: ['report.view', 'company.view'],
-    };
 
     const permissions = rolePermissions[user.role] || [];
     return permissions.includes('*') || permissions.includes(permission) ||
            permissions.some(p => p.endsWith('.*') && permission.startsWith(p.slice(0, -2)));
-  };
+  }, [user]);
+
+  const authValue = useMemo(() => ({
+    user,
+    token,
+    login,
+    setSession,
+    logout,
+    hasPermission,
+  }), [user, token, login, setSession, logout, hasPermission]);
 
   return (
-    <AuthContext.Provider value={{ user, token, login, logout, hasPermission }}>
+    <AuthContext.Provider value={authValue}>
       {children}
     </AuthContext.Provider>
   );

@@ -17,6 +17,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from database import get_session, get_async_session
 from models import PetState, ChatMessage, InteractionLog
+from services.auth_service import User
 from schemas import (
     ChatAttachment,
     ChatAttachmentUploadRequest,
@@ -27,6 +28,7 @@ from schemas import (
 )
 from services.agent_chat_runtime import (
     HISTORY_LIMIT,
+    chat_message_has_visible_payload,
     chat_history_response,
     collect_chat_reply,
     get_active_run_snapshot,
@@ -38,12 +40,16 @@ from services.agent_chat_runtime import (
 )
 from services.hermes_model_control import maybe_handle_model_control
 from services.achievement_checker import check_achievements
+from services.session_manager import get_session_manager, keeps_sessions_forever
+from services.auth_dependencies import get_current_user
 from routers.pet import apply_decay, perform_action
+from routers.workspace import enforce_quota_or_429
+from services.usage_service import AGENT_QUESTION_EVENT, record_usage
 
 router = APIRouter(tags=["chat"])
 
-HERMES_SESSION_ID = "finsight-assistant-session"
-HERMES_SESSION_PREFIX = "finsight-assistant"
+# 全局会话变量已移除 - 现在使用用户级会话管理
+# 每个用户有独立的会话ID: user-{user_id}-assistant-{uuid}
 CHAT_UPLOAD_DIR = Path(__file__).resolve().parents[1] / "data" / "chat_uploads"
 CHAT_PDF_PARSE_DIR = CHAT_UPLOAD_DIR / "pdf_parses"
 MINERU_API_BASE = os.environ.get("MINERU_API_URL", "http://127.0.0.1:8003").rstrip("/")
@@ -86,6 +92,198 @@ DOCUMENT_SUFFIX_TYPES = {
     ".rtf": "application/rtf",
 }
 DATA_URL_RE = re.compile(r"^data:(?P<mime>[^;,]+)?;base64,(?P<data>.+)$", re.DOTALL)
+
+
+def get_or_create_session(
+    user_id: str,
+    profile: str = "assistant",
+    session_id: str | None = None,
+    user_role: object | None = None,
+) -> str:
+    """获取或创建用户会话"""
+    session_mgr = get_session_manager()
+
+    if session_id:
+        return session_mgr.set_current_session(user_id, profile, session_id)
+
+    current_session_id = session_mgr.get_current_session_id(user_id, profile)
+    if current_session_id:
+        return current_session_id
+
+    return session_mgr.create_session(user_id, profile, user_role=user_role)
+
+
+def _session_limit(current_user: User, requested: int | None) -> int | None:
+    if keeps_sessions_forever(getattr(current_user, "role", None)):
+        if requested is None or requested <= 0:
+            return None
+        return requested
+    return min(max(int(requested or 100), 1), 100)
+
+
+def _iso_value(value: Any) -> str:
+    if value is None:
+        return ""
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return str(value)
+
+
+async def _delete_chat_messages(async_session: AsyncSession, session_ids: list[str]) -> None:
+    if not session_ids:
+        return
+    from sqlmodel import delete as sql_delete
+
+    statement = sql_delete(ChatMessage).where(ChatMessage.session_id.in_(session_ids))
+    await async_session.exec(statement)
+    await async_session.commit()
+
+
+async def _session_message_summaries(async_session: AsyncSession, session_ids: list[str]) -> dict[str, dict]:
+    if not session_ids:
+        return {}
+    summaries: dict[str, dict] = {}
+    for session_id in session_ids:
+        if not session_id:
+            continue
+        latest_result = await async_session.exec(
+            select(ChatMessage)
+            .where(ChatMessage.session_id == session_id)
+            .order_by(ChatMessage.id.desc())
+            .limit(20)
+        )
+        latest = next((message for message in latest_result.all() if chat_message_has_visible_payload(message)), None)
+        first_user_result = await async_session.exec(
+            select(ChatMessage)
+            .where(ChatMessage.session_id == session_id, ChatMessage.role == "user")
+            .order_by(ChatMessage.id)
+            .limit(20)
+        )
+        first_user = next((message for message in first_user_result.all() if chat_message_has_visible_payload(message)), None)
+        if latest or first_user:
+            summaries[session_id] = {
+                "title": (first_user.content[:48] if first_user else ""),
+                "preview": (latest.content[:120] if latest else ""),
+                "first_message_at": first_user.created_at if first_user else latest.created_at,
+                "last_message_at": latest.created_at if latest else first_user.created_at,
+            }
+    return summaries
+
+
+async def _db_session_summaries(
+    async_session: AsyncSession,
+    *,
+    user_id: str,
+    profile: str,
+    limit: int | None,
+) -> list[dict]:
+    prefix = f"user-{user_id}-{profile}-"
+    result = await async_session.exec(
+        select(ChatMessage)
+        .where(ChatMessage.session_id.startswith(prefix))
+        .order_by(ChatMessage.id)
+    )
+    grouped: dict[str, dict] = {}
+    for message in result.all():
+        session_id = str(message.session_id or "")
+        if not session_id.startswith(prefix):
+            continue
+        if not chat_message_has_visible_payload(message):
+            continue
+        item = grouped.setdefault(
+            session_id,
+            {
+                "session_id": session_id,
+                "user_id": user_id,
+                "profile": profile,
+                "message_count": 0,
+                "created_at": _iso_value(message.created_at),
+                "updated_at": _iso_value(message.created_at),
+                "title": "",
+                "preview": "",
+                "first_message_at": _iso_value(message.created_at),
+                "last_message_at": _iso_value(message.created_at),
+            },
+        )
+        item["message_count"] += 1
+        item["updated_at"] = _iso_value(message.created_at)
+        item["last_message_at"] = _iso_value(message.created_at)
+        if message.role == "user" and not item["title"]:
+            item["title"] = (message.content or "")[:48]
+        item["preview"] = (message.content or "")[:120]
+    sessions = sorted(grouped.values(), key=lambda item: _iso_value(item.get("last_message_at") or item.get("updated_at")), reverse=True)
+    if limit and limit > 0:
+        sessions = sessions[:limit]
+    return sessions
+
+
+async def _db_session_summary(async_session: AsyncSession, session_id: str) -> dict | None:
+    result = await async_session.exec(
+        select(ChatMessage)
+        .where(ChatMessage.session_id == session_id)
+        .order_by(ChatMessage.id)
+    )
+    messages = [message for message in result.all() if chat_message_has_visible_payload(message)]
+    if not messages:
+        return None
+    first = messages[0]
+    last = messages[-1]
+    return {
+        "session_id": session_id,
+        "created_at": first.created_at.isoformat() if hasattr(first.created_at, "isoformat") else str(first.created_at),
+        "updated_at": last.created_at.isoformat() if hasattr(last.created_at, "isoformat") else str(last.created_at),
+        "message_count": len(messages),
+    }
+
+
+def _merge_sessions(redis_sessions: list[dict], db_sessions: list[dict], limit: int | None) -> list[dict]:
+    merged: dict[str, dict] = {}
+    db_session_ids = {str(item.get("session_id") or "") for item in db_sessions if item.get("session_id")}
+    for item in db_sessions:
+        session_id = str(item.get("session_id") or "")
+        if session_id:
+            merged[session_id] = dict(item)
+    for item in redis_sessions:
+        session_id = str(item.get("session_id") or "")
+        if session_id:
+            merged[session_id] = {**item, **merged.get(session_id, {})}
+    visible_sessions = [
+        item for item in merged.values()
+        if str(item.get("session_id") or "") in db_session_ids
+    ]
+    sessions = sorted(
+        visible_sessions,
+        key=lambda item: _iso_value(item.get("last_message_at") or item.get("updated_at") or item.get("created_at")),
+        reverse=True,
+    )
+    if limit and limit > 0:
+        sessions = sessions[:limit]
+    return sessions
+
+
+def _sessions_payload(
+    sessions: list[dict],
+    current_session_id: str | None,
+    message_summaries: dict[str, dict],
+) -> dict:
+    normalized = []
+    for item in sessions:
+        session_id = str(item.get("session_id") or "")
+        summary = message_summaries.get(session_id, {})
+        message_count = summary.get("message_count") or item.get("message_count") or 0
+        if int(message_count or 0) <= 0:
+            continue
+        created_at = item.get("created_at")
+        normalized.append({
+            "session_id": session_id,
+            "title": item.get("title") or summary.get("title") or "未命名会话",
+            "preview": item.get("preview") or summary.get("preview") or "",
+            "message_count": message_count,
+            "first_message_at": summary.get("first_message_at") or item.get("first_message_at") or created_at,
+            "last_message_at": summary.get("last_message_at") or item.get("last_message_at") or item.get("updated_at") or created_at,
+            "current": bool(current_session_id and session_id == current_session_id),
+        })
+    return {"sessions": normalized}
 
 
 def _now_iso() -> str:
@@ -439,14 +637,19 @@ def update_pet_and_achievements(sync_session: Session) -> list[AchievementRespon
 
 
 @router.post("/chat/attachments", response_model=ChatAttachmentUploadResponse)
-async def upload_chat_attachments(req: ChatAttachmentUploadRequest, background_tasks: BackgroundTasks):
+async def upload_chat_attachments(
+    req: ChatAttachmentUploadRequest,
+    background_tasks: BackgroundTasks,
+    current_user: User = Depends(get_current_user),
+):
     files = req.files or []
     if not files:
         raise HTTPException(status_code=400, detail="No files provided")
     if len(files) > MAX_CHAT_ATTACHMENT_COUNT:
         raise HTTPException(status_code=400, detail=f"Upload up to {MAX_CHAT_ATTACHMENT_COUNT} files per message")
 
-    CHAT_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    user_upload_dir = CHAT_UPLOAD_DIR / str(current_user.id)
+    user_upload_dir.mkdir(parents=True, exist_ok=True)
     attachments: list[ChatAttachment] = []
     for item in files:
         raw, content_type, normalized_name, kind = _decode_chat_attachment(
@@ -456,14 +659,14 @@ async def upload_chat_attachments(req: ChatAttachmentUploadRequest, background_t
         )
         attachment_id = uuid.uuid4().hex
         stored_name = f"{attachment_id}_{normalized_name}"
-        target = CHAT_UPLOAD_DIR / stored_name
+        target = user_upload_dir / stored_name
         target.write_bytes(raw)
         metadata = None
         if kind == "document" and content_type == "application/pdf":
             metadata = await _submit_pdf_attachment_to_mineru(
                 target,
                 stored_name,
-                CHAT_PDF_PARSE_DIR / attachment_id,
+                CHAT_PDF_PARSE_DIR / str(current_user.id) / attachment_id,
                 background_tasks,
             )
         attachments.append(
@@ -482,10 +685,13 @@ async def upload_chat_attachments(req: ChatAttachmentUploadRequest, background_t
 
 
 @router.get("/chat/attachments/{stored_name}")
-async def get_chat_attachment(stored_name: str):
+async def get_chat_attachment(
+    stored_name: str,
+    current_user: User = Depends(get_current_user),
+):
     if "/" in stored_name or "\\" in stored_name:
         raise HTTPException(status_code=404, detail="Attachment not found")
-    path = CHAT_UPLOAD_DIR / stored_name
+    path = CHAT_UPLOAD_DIR / str(current_user.id) / stored_name
     if not path.exists() or not path.is_file():
         raise HTTPException(status_code=404, detail="Attachment not found")
     return FileResponse(path)
@@ -494,23 +700,43 @@ async def get_chat_attachment(stored_name: str):
 @router.post("/chat", response_model=ChatResponse)
 async def chat(
     req: ChatRequest,
+    current_user: User = Depends(get_current_user),
     async_session: AsyncSession = Depends(get_async_session),
+    sync_session: Session = Depends(get_session),
 ):
+    enforce_quota_or_429(sync_session, current_user, AGENT_QUESTION_EVENT)
+    record_usage(sync_session, user_id=int(current_user.id), event_type=AGENT_QUESTION_EVENT, source="assistant")
+    # 获取或创建用户会话
+    session_id = get_or_create_session(
+        user_id=str(current_user.id),
+        profile="assistant",
+        session_id=getattr(req, "session_id", None),
+        user_role=current_user.role,
+    )
+
     control_reply = maybe_handle_model_control(req.message, "finsight_assistant")
     if control_reply:
-        await save_message(async_session, "user", req.display_message or req.message, HERMES_SESSION_ID)
-        await save_message(async_session, "assistant", control_reply, HERMES_SESSION_ID)
+        await save_message(
+            async_session,
+            "user",
+            req.display_message or req.message,
+            session_id,
+            attachments=req.attachments,
+        )
+        await save_message(async_session, "assistant", control_reply, session_id)
+        get_session_manager().increment_message_count(session_id)
         return ChatResponse(reply=control_reply, new_achievements=[])
 
     reply = await collect_chat_reply(
         req.message,
         async_session,
-        session_id=HERMES_SESSION_ID,
+        session_id=session_id,
         profile="finsight_assistant",
         context=req.context,
         display_message=req.display_message,
         attachments=req.attachments,
     )
+    get_session_manager().increment_message_count(session_id)
 
     # Update pet & achievements (sync DB)
     loop = asyncio.get_event_loop()
@@ -526,9 +752,20 @@ async def chat(
 async def chat_stream(
     req: ChatRequest,
     request: Request,
+    current_user: User = Depends(get_current_user),
     async_session: AsyncSession = Depends(get_async_session),
+    sync_session: Session = Depends(get_session),
 ):
-    async def done_payload() -> dict:
+    enforce_quota_or_429(sync_session, current_user, AGENT_QUESTION_EVENT)
+    record_usage(sync_session, user_id=int(current_user.id), event_type=AGENT_QUESTION_EVENT, source="assistant")
+    # 获取或创建用户会话
+    session_id = get_or_create_session(
+        user_id=str(current_user.id),
+        profile="assistant",
+        session_id=getattr(req, "session_id", None),
+        user_role=current_user.role,
+    )
+    async def done_payload(_reply: str = "") -> dict:
         loop = asyncio.get_event_loop()
         with next(get_session()) as sync_session:
             new_achs = await loop.run_in_executor(
@@ -539,15 +776,22 @@ async def chat_stream(
     async def event_generator() -> AsyncGenerator[dict, None]:
         control_reply = maybe_handle_model_control(req.message, "finsight_assistant")
         if control_reply:
-            await save_message(async_session, "user", req.display_message or req.message, HERMES_SESSION_ID)
-            await save_message(async_session, "assistant", control_reply, HERMES_SESSION_ID)
+            await save_message(
+                async_session,
+                "user",
+                req.display_message or req.message,
+                session_id,
+                attachments=req.attachments,
+            )
+            await save_message(async_session, "assistant", control_reply, session_id)
+            get_session_manager().increment_message_count(session_id)
             yield {
                 "event": "delta",
                 "data": json.dumps({"content": control_reply}, ensure_ascii=False),
             }
             yield {
                 "event": "done",
-                "data": json.dumps({"new_achievements": []}, ensure_ascii=False),
+                "data": json.dumps({"new_achievements": [], "content": control_reply}, ensure_ascii=False),
             }
             return
 
@@ -555,7 +799,7 @@ async def chat_stream(
             req.message,
             request,
             async_session,
-            session_id=HERMES_SESSION_ID,
+            session_id=session_id,
             profile="finsight_assistant",
             context=req.context,
             display_message=req.display_message,
@@ -563,29 +807,47 @@ async def chat_stream(
             done_payload_factory=done_payload,
         ):
             yield event
+        get_session_manager().increment_message_count(session_id)
 
     return EventSourceResponse(event_generator())
 
 
 @router.post("/chat/stop")
-async def stop_chat():
-    return await stop_active_run("finsight_assistant", HERMES_SESSION_ID)
+async def stop_chat(
+    session_id: str | None = None,
+    current_user: User = Depends(get_current_user),
+):
+    session_id = get_or_create_session(str(current_user.id), "assistant", session_id, current_user.role)
+
+    return await stop_active_run("finsight_assistant", session_id)
 
 
 @router.get("/chat/active")
-async def active_chat():
-    return get_active_run_snapshot("finsight_assistant", HERMES_SESSION_ID)
+async def active_chat(
+    session_id: str | None = None,
+    current_user: User = Depends(get_current_user),
+):
+    session_id = get_or_create_session(str(current_user.id), "assistant", session_id, current_user.role)
+
+    return get_active_run_snapshot("finsight_assistant", session_id)
 
 
 @router.get("/chat/active/stream")
-async def active_chat_stream(request: Request, offset: int = 0):
-    if not has_active_run("finsight_assistant", HERMES_SESSION_ID):
+async def active_chat_stream(
+    request: Request,
+    session_id: str | None = None,
+    offset: int = 0,
+    current_user: User = Depends(get_current_user),
+):
+    session_id = get_or_create_session(str(current_user.id), "assistant", session_id, current_user.role)
+
+    if not has_active_run("finsight_assistant", session_id):
         raise HTTPException(status_code=404, detail="No active chat run")
     return EventSourceResponse(
         stream_active_run_events(
             request,
             profile="finsight_assistant",
-            session_id=HERMES_SESSION_ID,
+            session_id=session_id,
             offset=offset,
         )
     )
@@ -593,93 +855,109 @@ async def active_chat_stream(request: Request, offset: int = 0):
 
 @router.get("/chat/history")
 async def chat_history(
+    session_id: str = None,
     limit: int = HISTORY_LIMIT,
+    current_user: User = Depends(get_current_user),
     async_session: AsyncSession = Depends(get_async_session),
 ):
-    return await chat_history_response(async_session, HERMES_SESSION_ID, limit=limit)
+    session_id = get_or_create_session(str(current_user.id), "assistant", session_id, current_user.role)
+
+    messages = await chat_history_response(async_session, session_id, limit=limit)
+    return {"messages": messages, "session_id": session_id}
 
 
 @router.get("/chat/sessions")
 async def chat_sessions(
+    limit: int = 100,
+    current_user: User = Depends(get_current_user),
     async_session: AsyncSession = Depends(get_async_session),
 ):
-    result = await async_session.exec(
-        select(ChatMessage)
-        .where(ChatMessage.session_id.startswith(HERMES_SESSION_PREFIX))
-        .order_by(ChatMessage.id)
+    # 直接从Redis获取用户的会话列表
+    session_mgr = get_session_manager()
+    requested_limit = _session_limit(current_user, limit)
+    redis_sessions = session_mgr.list_user_sessions(
+        str(current_user.id),
+        "assistant",
+        limit=requested_limit
     )
-    sessions: dict[str, dict] = {}
-    for message in result.all():
-        item = sessions.setdefault(
-            message.session_id,
-            {
-                "session_id": message.session_id,
-                "title": "",
-                "preview": "",
-                "message_count": 0,
-                "first_message_at": message.created_at,
-                "last_message_at": message.created_at,
-                "current": message.session_id == HERMES_SESSION_ID,
-            },
-        )
-        item["message_count"] += 1
-        item["last_message_at"] = message.created_at
-        item["preview"] = message.content[:120]
-        if not item["title"] and message.role == "user":
-            item["title"] = message.content[:48]
-
-    sessions.setdefault(
-        HERMES_SESSION_ID,
-        {
-            "session_id": HERMES_SESSION_ID,
-            "title": "当前空会话",
-            "preview": "",
-            "message_count": 0,
-            "first_message_at": None,
-            "last_message_at": None,
-            "current": True,
-        },
+    db_sessions = await _db_session_summaries(
+        async_session,
+        user_id=str(current_user.id),
+        profile="assistant",
+        limit=requested_limit,
     )
-    for item in sessions.values():
-        item["title"] = item["title"] or item["preview"] or "未命名会话"
-        item["current"] = item["session_id"] == HERMES_SESSION_ID
-    return sorted(
-        sessions.values(),
-        key=lambda item: item["last_message_at"] or item["first_message_at"] or datetime.min,
-        reverse=True,
+    sessions = _merge_sessions(redis_sessions, db_sessions, requested_limit)
+    current_session_id = session_mgr.get_current_session_id(str(current_user.id), "assistant")
+    message_summaries = await _session_message_summaries(
+        async_session,
+        [str(item.get("session_id") or "") for item in sessions],
     )
 
-
+    return _sessions_payload(sessions, current_session_id, message_summaries)
 @router.post("/chat/session")
-async def create_session():
-    global HERMES_SESSION_ID
-    HERMES_SESSION_ID = f"finsight-assistant-{uuid.uuid4().hex[:8]}"
-    return {"session_id": HERMES_SESSION_ID, "created": True}
+async def create_session(
+    current_user: User = Depends(get_current_user),
+    async_session: AsyncSession = Depends(get_async_session),
+):
+    session_mgr = get_session_manager()
+    session_id, deleted_session_ids = session_mgr.create_session(
+        user_id=str(current_user.id),
+        profile="assistant",
+        user_role=current_user.role,
+        return_deleted=True,
+    )
+    await _delete_chat_messages(async_session, deleted_session_ids)
+    return {"session_id": session_id, "created": True, "deleted_session_ids": deleted_session_ids}
 
 
 @router.post("/chat/session/{session_id}")
 async def switch_session(
     session_id: str,
+    current_user: User = Depends(get_current_user),
     async_session: AsyncSession = Depends(get_async_session),
 ):
-    global HERMES_SESSION_ID
-    result = await async_session.exec(
-        select(ChatMessage).where(ChatMessage.session_id == session_id).limit(1)
-    )
-    if not result.first() and session_id != HERMES_SESSION_ID:
-        raise HTTPException(status_code=404, detail="Session not found")
-    HERMES_SESSION_ID = session_id
-    return {"session_id": HERMES_SESSION_ID, "current": True}
+    session_mgr = get_session_manager()
+    try:
+        session_mgr.set_current_session(str(current_user.id), "assistant", session_id)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        summary = await _db_session_summary(async_session, session_id)
+        expected_prefix = f"user-{current_user.id}-assistant-"
+        if not summary or not session_id.startswith(expected_prefix):
+            raise
+        session_mgr.restore_session(
+            str(current_user.id),
+            "assistant",
+            session_id,
+            user_role=current_user.role,
+            created_at=summary.get("created_at"),
+            updated_at=summary.get("updated_at"),
+            message_count=int(summary.get("message_count") or 0),
+        )
+
+    return {"session_id": session_id, "current": True}
 
 
 @router.delete("/chat/session")
-async def reset_session(async_session: AsyncSession = Depends(get_async_session)):
-    global HERMES_SESSION_ID
-    result = await async_session.exec(
-        select(ChatMessage).where(ChatMessage.session_id == HERMES_SESSION_ID)
+async def reset_session(
+    session_id: str | None = None,
+    current_user: User = Depends(get_current_user),
+    async_session: AsyncSession = Depends(get_async_session)
+):
+    session_id = get_or_create_session(str(current_user.id), "assistant", session_id, current_user.role)
+    session_mgr = get_session_manager()
+    session_mgr.delete_session(session_id, str(current_user.id))
+
+    await _delete_chat_messages(async_session, [session_id])
+
+    # 创建新会话
+    new_session_id, deleted_session_ids = session_mgr.create_session(
+        user_id=str(current_user.id),
+        profile="assistant",
+        user_role=current_user.role,
+        return_deleted=True,
     )
-    for message in result.all():
-        await async_session.delete(message)
-    await async_session.commit()
-    HERMES_SESSION_ID = f"finsight-assistant-{uuid.uuid4().hex[:8]}"
-    return {"session_id": HERMES_SESSION_ID, "deleted": True}
+    await _delete_chat_messages(async_session, deleted_session_ids)
+
+    return {"session_id": new_session_id, "deleted_old": session_id}

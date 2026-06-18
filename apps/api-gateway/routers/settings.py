@@ -1,8 +1,13 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
+from routers.auth import require_permission
 from services.llm_settings import LLMSettingsUpdate, LLMTestRequest, load_llm_settings, save_llm_settings, test_llm_provider
 
-router = APIRouter(prefix="/settings", tags=["settings"])
+router = APIRouter(
+    prefix="/settings",
+    tags=["settings"],
+    dependencies=[Depends(require_permission("system.config"))],
+)
 
 
 @router.get("/llm")

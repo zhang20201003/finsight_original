@@ -10,29 +10,6 @@ front/
 
 它可以对接聚合后端的普通聊天接口 `/api/chat/stream`，适合快速调试 Hermes `finsight_assistant` 和 SSE 输出，但不是当前 FinSight 主工作台。
 
-## 当前检查结论
-
-检查时间：2026-05-29。本目录仍被 `backend/main.py` 作为后端根路径 `/` 的旧调试页面返回，但决赛演示、产品截图和主功能说明都应使用当前 React 工作台：
-
-```text
-/home/maoyd/finsight/finall_all_front_0516/front
-```
-
-本目录的价值是“最小聊天调试面”：当主前端或 Vite 代理出问题时，可以直接打开 `http://127.0.0.1:10081/` 验证聚合后端和 `finsight_assistant` SSE 链路。
-
-## 评委技术说明
-
-旧单页前端不是正式产品入口，但它在技术架构中承担“最小可验证闭环”的角色。它绕开 React/Vite、路由、报告 iframe 和复杂布局，只保留浏览器到聚合后端 `/api/chat/*` 的最短链路，因此适合排查 Hermes gateway、SSE 输出、聊天历史和 CORS 问题。
-
-| 项目 | 说明 |
-| --- | --- |
-| 技术架构 | 单文件静态页直接调用聚合后端，形成“浏览器 -> FastAPI -> Hermes assistant”的最小链路 |
-| 技术栈 | 原生 HTML、CSS、JavaScript，无构建步骤 |
-| 数据流 | 浏览器直接调用聚合后端 `/api/chat/stream`、`/api/chat/history`、`/api/chat/session*` |
-| 算法模型 | 不承载业务算法，只用于验证 Hermes `finsight_assistant` 的流式模型输出和会话历史 |
-| 技术价值 | 当主工作台不可用时，可以独立证明后端和 `finsight_assistant` 仍可流式对话 |
-| 商业价值 | 降低演示和部署排障成本，是完整工作台之外的轻量备用入口 |
-
 当前主前端在：
 
 ```text
@@ -104,7 +81,7 @@ http://127.0.0.1:5174/index.html?api=http://127.0.0.1:10081
 
 | 项目 | 本目录旧页面 | 当前主前端 |
 | --- | --- | --- |
-| 路径 | `finsight/front` | `finsight/finall_all_front_0516/front` |
+| 路径 | `douge_ai_agent/front` | `douge_ai_agent/finall_all_front_0516/front` |
 | 技术 | 单个 HTML | React + TypeScript + Vite |
 | 功能 | 普通聊天 | 完整工作台、搜索下载、解析、分析、核查、跟踪、法务、设置 |
 | Agent | 仅 `/api/chat` | assistant、analysis、factchecker、tracking、legal |

@@ -7,7 +7,10 @@ interface PetFairyProps {
   size?: 'sm' | 'md' | 'lg' | 'xl' | 'float'
   label?: string
   className?: string
+  imageSrc?: string
 }
+
+const DEFAULT_IMAGE_SRC = '/pet/finsight-avatar-animated.webp'
 
 const sizeClass = {
   sm: 'pet-fairy-sm',
@@ -22,6 +25,7 @@ export default function PetFairy({
   size = 'md',
   label = '财报问答助手',
   className = '',
+  imageSrc = DEFAULT_IMAGE_SRC,
 }: PetFairyProps) {
   const [imageReady, setImageReady] = useState(true)
 
@@ -34,10 +38,11 @@ export default function PetFairy({
       {imageReady && <span className="pet-fairy-aura" aria-hidden="true" />}
       {imageReady && (
         <img
-          src="/pet/finsight-avatar-animated.webp"
+          src={imageSrc}
           className="pet-fairy-image"
           alt=""
           loading="lazy"
+          decoding="async"
           draggable={false}
           onError={() => setImageReady(false)}
         />

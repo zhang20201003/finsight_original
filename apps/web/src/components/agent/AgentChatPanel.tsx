@@ -37,6 +37,29 @@ export interface AgentChatPanelProps {
 const PANEL_WIDTH_STORAGE_KEY = 'finsight_agent_panel_width'
 const MIN_PANEL_WIDTH = 340
 const DEFAULT_PANEL_WIDTH = 380
+const AGENT_AUTO_INIT_DELAY_MS = 1800
+
+function scheduleIdleWork(callback: () => void) {
+  if (typeof window === 'undefined') return () => {}
+  let cancelled = false
+  let idleId = 0
+  const timerId = window.setTimeout(() => {
+    if (cancelled) return
+    if ('requestIdleCallback' in window) {
+      idleId = window.requestIdleCallback(() => {
+        if (!cancelled) callback()
+      }, { timeout: 2000 })
+    } else {
+      callback()
+    }
+  }, AGENT_AUTO_INIT_DELAY_MS)
+
+  return () => {
+    cancelled = true
+    window.clearTimeout(timerId)
+    if (idleId && 'cancelIdleCallback' in window) window.cancelIdleCallback(idleId)
+  }
+}
 
 function getMaxPanelWidth() {
   if (typeof window === 'undefined') return 720
@@ -79,6 +102,8 @@ export default function AgentChatPanel({
   const {
     messages,
     sessions,
+    loadingSessions,
+    sessionsLoaded,
     input,
     setInput,
     sending,
@@ -86,6 +111,7 @@ export default function AgentChatPanel({
     uploadingAttachments,
     composing,
     setComposing,
+    initialize,
     sendMessage,
     uploadAttachments,
     removeAttachment,
@@ -94,7 +120,7 @@ export default function AgentChatPanel({
     switchSession,
     clearChat,
     stop,
-  } = useAgentChat(apiPrefix)
+  } = useAgentChat(apiPrefix, { autoInitialize: false })
 
   const messagesEnd = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -120,6 +146,13 @@ export default function AgentChatPanel({
   useEffect(() => {
     if (!collapsed) scrollToBottom()
   }, [messages, collapsed, scrollToBottom])
+
+  useEffect(() => {
+    if (collapsed) return undefined
+    return scheduleIdleWork(() => {
+      initialize().catch(() => {})
+    })
+  }, [collapsed, initialize])
 
   useEffect(() => {
     const handleResize = () => {
@@ -206,8 +239,9 @@ export default function AgentChatPanel({
   }
 
   const showHistory = async () => {
-    const list = await loadSessions()
     setHistoryOpen(true)
+    await initialize()
+    const list = await loadSessions()
     toast({
       type: 'success',
       title: list.length ? `已找到 ${list.length} 个历史会话` : '当前没有历史会话',
@@ -215,6 +249,7 @@ export default function AgentChatPanel({
   }
 
   const openSession = async (sessionId: string) => {
+    await initialize()
     await switchSession(sessionId)
     setHistoryOpen(false)
     toast({ type: 'success', title: '已打开历史会话' })
@@ -222,14 +257,21 @@ export default function AgentChatPanel({
   }
 
   const createNewChat = async () => {
+    await initialize()
     await newChat()
     setHistoryOpen(false)
     toast({ type: 'success', title: '已新建会话' })
   }
 
   const deleteHistory = async () => {
+    await initialize()
     await clearChat()
     toast({ type: 'success', title: '历史会话已删除' })
+  }
+
+  const sendPanelMessage = async (text?: string, messageContext?: AgentChatContext, displayMessage?: string) => {
+    await initialize()
+    return sendMessage(text, messageContext, displayMessage)
   }
 
   if (collapsed) {
@@ -343,6 +385,8 @@ export default function AgentChatPanel({
       {historyOpen && (
         <SessionHistoryList
           sessions={sessions}
+          loading={loadingSessions}
+          loaded={sessionsLoaded}
           compact
           onSelect={openSession}
           onClose={() => setHistoryOpen(false)}
@@ -362,7 +406,7 @@ export default function AgentChatPanel({
                   return (
                   <button
                     key={label}
-                    onClick={() => sendMessage(quickQuestionPrompt(q), context, label)}
+                    onClick={() => { sendPanelMessage(quickQuestionPrompt(q), context, label).catch(() => {}) }}
                     className={`premium-chip quick-question-chip ${featured ? 'quick-question-chip-featured' : ''}`}
                   >
                     {label}
@@ -445,7 +489,7 @@ export default function AgentChatPanel({
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !composing) {
                 e.preventDefault()
-                sendMessage(undefined, context)
+                sendPanelMessage(undefined, context).catch(() => {})
               }
             }}
             onCompositionStart={() => setComposing(true)}
@@ -491,7 +535,7 @@ export default function AgentChatPanel({
                   </button>
                 )}
                 <button
-                  onClick={() => sendMessage(undefined, context)}
+                  onClick={() => { sendPanelMessage(undefined, context).catch(() => {}) }}
                   disabled={sending || uploadingAttachments || (!input.trim() && attachments.length === 0)}
                   className="chat-composer-send"
                   aria-label="发送消息"

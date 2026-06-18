@@ -18,6 +18,7 @@ from xml.etree import ElementTree
 
 import httpx
 from fastapi import Request
+from sqlalchemy import text as sql_text
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -62,12 +63,52 @@ PROFILE_SESSION_PREFIXES: dict[str, str] = {
 }
 CHAT_UPLOAD_ROOT = Path(__file__).resolve().parents[1] / "data" / "chat_uploads"
 CHAT_PDF_PARSE_ROOT = CHAT_UPLOAD_ROOT / "pdf_parses"
+CHAT_PDF_ATTACHMENT_WAIT_TIMEOUT_SECONDS = _env_int(
+    "FINSIGHT_CHAT_PDF_ATTACHMENT_WAIT_TIMEOUT_SECONDS",
+    150,
+    minimum=0,
+    maximum=600,
+)
+CHAT_PDF_ATTACHMENT_WAIT_POLL_SECONDS = _env_int(
+    "FINSIGHT_CHAT_PDF_ATTACHMENT_WAIT_POLL_SECONDS",
+    3,
+    minimum=1,
+    maximum=30,
+)
+_CHAT_MESSAGE_ATTACHMENTS_COLUMN_READY = False
+IMAGE_MODEL_BASE_URL = (
+    os.getenv("FINSIGHT_IMAGE_MODEL_BASE_URL")
+    or os.getenv("FINSIGHT_IMAGE_MODEL_URL")
+    or "http://127.0.0.1:8004/v1"
+).rstrip("/")
+IMAGE_MODEL_NAME = os.getenv("FINSIGHT_IMAGE_MODEL", "").strip()
+IMAGE_MODEL_ENABLED = _env_bool("FINSIGHT_IMAGE_MODEL_ENABLED", True)
+IMAGE_MODEL_TIMEOUT_SECONDS = _env_int("FINSIGHT_IMAGE_MODEL_TIMEOUT_SECONDS", 90, minimum=5, maximum=600)
 MAX_DOCUMENT_CONTEXT_CHARS = 16000
 STREAM_TIMEOUT_SECONDS = 1800
 READ_TIMEOUT_SECONDS = 1800
+ASSISTANT_STREAM_IDLE_TIMEOUT_SECONDS = _env_int(
+    "FINSIGHT_ASSISTANT_STREAM_IDLE_TIMEOUT_SECONDS",
+    900,
+    minimum=30,
+    maximum=1800,
+)
+SPECIALIST_STREAM_IDLE_TIMEOUT_SECONDS = _env_int(
+    "FINSIGHT_SPECIALIST_STREAM_IDLE_TIMEOUT_SECONDS",
+    600,
+    minimum=120,
+    maximum=1800,
+)
+STREAM_EVENT_HEARTBEAT_SECONDS = _env_int(
+    "FINSIGHT_STREAM_EVENT_HEARTBEAT_SECONDS",
+    8,
+    minimum=5,
+    maximum=120,
+)
 ANALYSIS_IDEMPOTENCY_WINDOW_SECONDS = 300
 STOPPED_MESSAGE = "[已停止] 本次对话已停止，后台 Hermes run 已收到停止请求。"
 TIMEOUT_MESSAGE = "[已停止] 本次对话超过网页聊天时限，已自动停止。长时间任务建议改用后台工作流。"
+IDLE_TIMEOUT_MESSAGE = "[已停止] 智能体长时间没有返回新事件，系统已自动停止本次回答。请重新发送问题或缩小查询范围。"
 ORPHANED_RUN_MESSAGE = "[已停止] 后台 Hermes run 已不存在或已被网关清理，本地已结束该任务状态。"
 ANALYSIS_DUPLICATE_MESSAGE = (
     "[已完成] 检测到这是刚刚处理过的同一条分析请求，系统没有再次创建后台 run。"
@@ -86,9 +127,10 @@ OUTPUT_LOOP_STOP_MESSAGE = (
     "系统已停止本次 Hermes run；请从已生成文件或 .work 检查点继续，避免重复从头生成。"
 )
 HISTORY_LOOP_SANITIZED_MESSAGE = (
-    "[系统已整理] 上一轮助手输出疑似进入循环，详细重复内容已从后续上下文中移除。"
-    "请基于当前用户问题重新定位数据，不要沿用上一轮的逐页扫描或重复搜索过程。"
+    "[上一轮助手输出已因循环被系统截断，不能作为事实依据。"
+    "请基于当前用户问题重新定位数据，不要沿用上一轮的逐页扫描或重复搜索过程。]"
 )
+LEGACY_HISTORY_LOOP_SANITIZED_PREFIX = "[系统已整理] 上一轮助手输出疑似进入循环"
 OUTPUT_LOOP_SAME_LINE_LIMIT = 10
 OUTPUT_LOOP_TAIL_MIN_LINES = 24
 OUTPUT_LOOP_TAIL_WINDOW = 40
@@ -159,6 +201,7 @@ RUN_FAILED_MESSAGE = "[失败] 后台 Hermes run 返回失败状态，系统已�
 RUN_CANCELLED_MESSAGE = "[已取消] 后台 Hermes run 已取消，系统已结束本次任务。"
 CONSECUTIVE_TOOL_ERROR_LIMIT = 3
 REPEATED_TOOL_CALL_LIMIT = 5
+_IMAGE_MODEL_NAME_CACHE: str | None = None
 CONTEXT_HEADER = (
     "以下是本会话的默认上下文，只用于用户没有明确指定公司、证券代码、报告或主题时补全指代。"
     "如果用户问题或会话历史里指定了其他公司/代码/报告/行业/主题，或明显是在问通用问题，必须优先按用户问题和会话历史回答，不要强行套用默认公司。"
@@ -166,6 +209,7 @@ CONTEXT_HEADER = (
 CHAT_OUTPUT_CONTRACT = (
     "回答格式要求：\n"
     "- 除非用户明确要求一段式回复，问答默认优先使用 Markdown 列表、紧凑小表格或短分节展示，不要整段纯文字堆叠。\n"
+    "- 默认先给可读简版：除非用户明确要求“详细/完整/展开/生成报告”，普通问答控制在约 800-1500 中文字，优先列关键结论和关键数据，不要展开成长报告。\n"
     "- 默认报告期口径：当前已入库 Wiki 财报默认按 `2025-annual` / 2025 年年度报告处理；除非用户明确指定其他年份，或证据文件实际返回其他报告期，不要在默认回答、功能介绍或提问示例中使用 2023/2024 作为默认年份。\n"
     "- 财报问答建议结构：先给 `## 结论` 列表，再给 `## 依据/数据` 列表或表格，最后保留 `## 引用来源`。\n"
     "- 财报事实问答中，正文出现的主要数值、比例、金额、员工数、销量、市占率或派生指标，必须在唯一的 `## 引用来源` 中逐项映射到 PDF 页、表格/文本块和来源链接，不要另起 `主要数据溯源补充`、`主要数据引用来源` 等重复章节。\n"
@@ -173,16 +217,6 @@ CHAT_OUTPUT_CONTRACT = (
     "- 涉及数据表证据时，引用行必须保留 `table_index` 或表格来源链接，便于前端展示可打开表格入口。\n"
     "- `## 引用来源` 内的 `source_type/file/task_id/pdf_page/table_index/md_line` 字段必须保持机器可解析，不要改写成散文。\n"
 )
-AUTO_EVIDENCE_SECTION_TITLES = {
-    "主要数据溯源",
-    "主要数据溯源补充",
-    "财务指标溯源补充",
-    "主要数据引用来源",
-    "指标级引用来源",
-    "底稿引用",
-    "全文兜底引用",
-    "PostgreSQL 引用",
-}
 GENERAL_ASSISTANT_CONTEXT = (
     "当前用户是在询问智能体自身简介、能力范围、使用方式或提问示例。"
     "这是 profile 元信息请求，不是公司分析、公司跟踪或 Wiki 公司目录查询任务。"
@@ -392,6 +426,24 @@ HUMAN_CAPITAL_QUERY_TERMS = (
     "人力结构",
     "人力资源结构",
 )
+HUMAN_EFFICIENCY_QUERY_TERMS = (
+    "人效",
+    "人均营收",
+    "人均收入",
+    "人均产出",
+    "人均创收",
+    "人均利润",
+    "人均成本",
+    "人均人力成本",
+    "人力成本",
+    "人员成本",
+    "人员费用",
+    "员工效率",
+    "劳动效率",
+    "员工生产率",
+    "员工人数",
+    "平均员工",
+)
 HUMAN_CAPITAL_TABLE_TERMS = (
     "母公司在职员工的数量",
     "主要子公司在职员工的数量",
@@ -403,11 +455,19 @@ CORE_KEY_METRIC_TERMS = (
     "营业收入",
     "营收",
     "收入",
+    "毛利",
+    "毛利率",
+    "净利率",
     "利润总额",
     "净利润",
     "归母净利润",
     "扣非归母",
     "扣非净利润",
+    "研发投入",
+    "研发费用",
+    "销售费用",
+    "管理费用",
+    "财务费用",
     "经营现金流",
     "经营活动现金流量净额",
     "现金流量净额",
@@ -421,6 +481,7 @@ CORE_KEY_METRIC_TERMS = (
     "总资产",
     "总负债",
     "净资产",
+    "资产负债率",
     "每股净资产",
 )
 CORE_KEY_METRIC_ALIASES: dict[str, tuple[str, ...]] = {
@@ -551,11 +612,30 @@ POSTGRES_FALLBACK_TERMS = (
     "余额",
     "同比",
     "变化",
+    "占比",
+    "比例",
+    "率",
 )
+PRIMARY_DATA_EVIDENCE_MARKERS = (
+    "## 主要数据溯源",
+    "## 主要数据溯源补充",
+    "## 财务指标溯源补充",
+    "## 指标级引用来源",
+)
+AUTO_EVIDENCE_SECTION_TITLES = {
+    "主要数据溯源",
+    "主要数据溯源补充",
+    "财务指标溯源补充",
+    "主要数据引用来源",
+    "指标级引用来源",
+    "PostgreSQL 引用",
+}
+PRIMARY_DATA_SUPPLEMENT_MAX_ROWS = _env_int("FINSIGHT_PRIMARY_DATA_SUPPLEMENT_MAX_ROWS", 28, minimum=6, maximum=80)
 REPORT_FULLTEXT_FALLBACK_TERMS = (
     *POSTGRES_FALLBACK_TERMS,
     *FINANCIAL_NOTE_METRIC_TERMS,
     *HUMAN_CAPITAL_QUERY_TERMS,
+    *HUMAN_EFFICIENCY_QUERY_TERMS,
     "年报",
     "年度报告",
     "报告",
@@ -590,6 +670,26 @@ REPORT_FULLTEXT_FALLBACK_TERMS = (
     "担保",
     "质押",
 )
+REPORT_FULLTEXT_GENERIC_TERMS = {
+    "年报",
+    "年度报告",
+    "报告",
+    "全文",
+    "原文",
+    "披露",
+    "说明",
+    "业务",
+    "经营",
+    "数据",
+    "情况",
+    "分析",
+    "财务",
+    "业绩",
+    "表现",
+    "基本面",
+    "主要数据",
+    "核心数据",
+}
 REPORT_ANNUAL_TERMS = ("年报", "年度报告", "年度报", "annual", "2025年报", "2025年度")
 REPORT_QUARTERLY_TERMS = ("季报", "季度报告", "一季报", "三季报", "半年报", "半年度报告", "quarter", "quarterly", "2025q")
 REPORT_FULLTEXT_MAX_SNIPPETS = _env_int("FINSIGHT_REPORT_FULLTEXT_MAX_SNIPPETS", 6, minimum=1, maximum=20)
@@ -1033,6 +1133,128 @@ def _image_attachment_data_url(item: dict[str, Any]) -> str | None:
     return f"data:{content_type};base64,{base64.b64encode(raw).decode('ascii')}"
 
 
+async def _resolve_image_model_name() -> str | None:
+    global _IMAGE_MODEL_NAME_CACHE
+    if IMAGE_MODEL_NAME:
+        return IMAGE_MODEL_NAME
+    if _IMAGE_MODEL_NAME_CACHE:
+        return _IMAGE_MODEL_NAME_CACHE
+    if not IMAGE_MODEL_ENABLED or not IMAGE_MODEL_BASE_URL:
+        return None
+    try:
+        timeout = httpx.Timeout(10.0, connect=3.0)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.get(f"{IMAGE_MODEL_BASE_URL}/models")
+        if not response.is_success:
+            return None
+        payload = response.json() if response.content else {}
+        data = payload.get("data")
+        if not isinstance(data, list):
+            return None
+        for item in data:
+            if isinstance(item, dict) and item.get("id"):
+                _IMAGE_MODEL_NAME_CACHE = str(item["id"])
+                return _IMAGE_MODEL_NAME_CACHE
+    except Exception:
+        return None
+    return None
+
+
+def _extract_openai_message_text(payload: dict[str, Any]) -> str:
+    choices = payload.get("choices") if isinstance(payload, dict) else None
+    if not isinstance(choices, list) or not choices:
+        return ""
+    first = choices[0] if isinstance(choices[0], dict) else {}
+    message = first.get("message") if isinstance(first.get("message"), dict) else {}
+    content = message.get("content") or first.get("text") or ""
+    if isinstance(content, list):
+        pieces: list[str] = []
+        for part in content:
+            if isinstance(part, dict):
+                value = part.get("text") or part.get("content")
+                if value:
+                    pieces.append(str(value))
+        return "\n".join(pieces).strip()
+    return str(content or "").strip()
+
+
+async def _analyze_single_image_with_primary_model(
+    client: httpx.AsyncClient,
+    *,
+    model: str,
+    message: str,
+    item: dict[str, Any],
+    index: int,
+    total: int,
+) -> str:
+    data_url = _image_attachment_data_url(item)
+    if not data_url:
+        raise RuntimeError("image file is unavailable")
+    filename = str(item.get("filename") or Path(str(item.get("path") or "")).name or f"image-{index}")
+    prompt = (
+        "用户在聊天对话框上传了一张图片。请用中文客观分析这张图片，优先提取可见文字、数字、表格、图表结构、"
+        "关键对象和可能影响财务/合规判断的信息；无法确定的内容明确说明不确定。"
+        f"\n\n图片: {filename} ({index}/{total})"
+        f"\n用户问题: {(message or '').strip() or '请分析图片内容'}"
+    )
+    payload = {
+        "model": model,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": data_url}},
+                ],
+            }
+        ],
+        "temperature": 0.1,
+        "max_tokens": 1200,
+    }
+    response = await client.post(f"{IMAGE_MODEL_BASE_URL}/chat/completions", json=payload)
+    if not response.is_success:
+        raise RuntimeError(f"image model HTTP {response.status_code}: {response.text[:300]}")
+    text = _extract_openai_message_text(response.json() if response.content else {})
+    if not text:
+        raise RuntimeError("image model returned empty content")
+    return f"### 图片 {index}: {filename}\n{text}"
+
+
+async def analyze_images_with_primary_model(
+    message: str,
+    attachments: Any | None,
+) -> tuple[str, bool]:
+    images = _image_attachment_dicts(attachments)
+    if not images or not IMAGE_MODEL_ENABLED:
+        return "", False
+    model = await _resolve_image_model_name()
+    if not model:
+        return "", False
+    blocks: list[str] = []
+    try:
+        timeout = httpx.Timeout(IMAGE_MODEL_TIMEOUT_SECONDS, connect=10.0, read=IMAGE_MODEL_TIMEOUT_SECONDS)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            for index, item in enumerate(images, start=1):
+                blocks.append(
+                    await _analyze_single_image_with_primary_model(
+                        client,
+                        model=model,
+                        message=message,
+                        item=item,
+                        index=index,
+                        total=len(images),
+                    )
+                )
+    except Exception as exc:
+        print(f"[chat-attachments] primary image model unavailable, falling back to Hermes: {exc}")
+        return "", False
+    return (
+        "图片已优先由本机多模态模型处理。下面是模型初步分析，回答时应结合用户问题使用；"
+        "如需复核细节，可继续读取图片本地路径。\n\n" + "\n\n".join(blocks),
+        True,
+    )
+
+
 def _safe_chat_path(raw_path: str, *, must_be_file: bool = True) -> Path | None:
     if not raw_path:
         return None
@@ -1069,6 +1291,101 @@ def _attachment_metadata(item: dict[str, Any]) -> dict[str, Any]:
     merged["parse_dir"] = str(parse_dir)
     merged["metadata_path"] = str(metadata_path)
     return merged
+
+
+def _pdf_attachment_parse_dirs(attachments: Any | None) -> list[Path]:
+    parse_dirs: list[Path] = []
+    seen: set[Path] = set()
+    for item in _document_attachment_dicts(attachments):
+        content_type = str(item.get("content_type") or "").lower()
+        path = Path(str(item.get("path") or ""))
+        if content_type != "application/pdf" and path.suffix.lower() != ".pdf":
+            continue
+        metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+        parse_dir = _safe_chat_path(str(metadata.get("parse_dir") or ""), must_be_file=False)
+        if parse_dir and parse_dir not in seen:
+            seen.add(parse_dir)
+            parse_dirs.append(parse_dir)
+    return parse_dirs
+
+
+def _pdf_parse_is_terminal(metadata: dict[str, Any]) -> bool:
+    status = str(metadata.get("mineru_parse_status") or metadata.get("mineru_submit_status") or "").lower()
+    if status in {"completed", "completed_without_markdown", "failed", "error", "failure", "cancelled", "timeout"}:
+        return True
+    if status in {"completed_result_fetch_failed", "status_failed", "poll_failed"}:
+        return True
+    return False
+
+
+async def wait_for_pdf_attachment_parses(
+    attachments: Any | None,
+    *,
+    timeout_seconds: int = CHAT_PDF_ATTACHMENT_WAIT_TIMEOUT_SECONDS,
+    poll_seconds: int = CHAT_PDF_ATTACHMENT_WAIT_POLL_SECONDS,
+) -> list[dict[str, Any]]:
+    parse_dirs = _pdf_attachment_parse_dirs(attachments)
+    if not parse_dirs or timeout_seconds <= 0:
+        return []
+
+    deadline = asyncio.get_running_loop().time() + timeout_seconds
+    last_statuses: list[dict[str, Any]] = []
+    while True:
+        pending = False
+        statuses: list[dict[str, Any]] = []
+        for parse_dir in parse_dirs:
+            metadata_path = parse_dir / "metadata.json"
+            metadata: dict[str, Any] = {"parse_dir": str(parse_dir), "metadata_path": str(metadata_path)}
+            if metadata_path.is_file():
+                try:
+                    parsed = json.loads(metadata_path.read_text(encoding="utf-8"))
+                    if isinstance(parsed, dict):
+                        metadata.update(parsed)
+                except Exception as exc:
+                    metadata["mineru_parse_status"] = "metadata_read_failed"
+                    metadata["mineru_parse_error"] = str(exc)
+            else:
+                metadata["mineru_parse_status"] = "metadata_missing"
+            if not _pdf_parse_is_terminal(metadata):
+                pending = True
+            statuses.append(metadata)
+        last_statuses = statuses
+        if not pending or asyncio.get_running_loop().time() >= deadline:
+            return last_statuses
+        await asyncio.sleep(max(1, poll_seconds))
+
+
+def _attachments_with_fresh_metadata(attachments: Any | None) -> list[dict[str, Any]]:
+    refreshed: list[dict[str, Any]] = []
+    for item in _attachment_dicts(attachments):
+        updated = dict(item)
+        metadata = _attachment_metadata(updated)
+        if metadata:
+            updated["metadata"] = metadata
+        refreshed.append(updated)
+    return refreshed
+
+
+async def _ensure_chatmessage_attachments_column(async_session: AsyncSession) -> None:
+    global _CHAT_MESSAGE_ATTACHMENTS_COLUMN_READY
+    if _CHAT_MESSAGE_ATTACHMENTS_COLUMN_READY:
+        return
+    try:
+        bind = async_session.get_bind()
+        dialect = bind.dialect.name if bind is not None else ""
+        if dialect == "sqlite":
+            result = await async_session.exec(sql_text("PRAGMA table_info(chatmessage)"))
+            columns = {str(row[1]) for row in result.all()}
+            if "attachments_json" not in columns:
+                await async_session.exec(sql_text("ALTER TABLE chatmessage ADD COLUMN attachments_json TEXT"))
+                await async_session.commit()
+        else:
+            await async_session.exec(sql_text("ALTER TABLE chatmessage ADD COLUMN IF NOT EXISTS attachments_json TEXT"))
+            await async_session.commit()
+        _CHAT_MESSAGE_ATTACHMENTS_COLUMN_READY = True
+    except Exception:
+        await async_session.rollback()
+        raise
 
 
 def _read_text_file(path: Path) -> str:
@@ -1186,6 +1503,11 @@ def _document_attachment_context(attachments: Any | None) -> str:
             lines.append(f"- MinerU 提交状态: {metadata.get('mineru_submit_status')}")
             if metadata.get("mineru_parse_status"):
                 lines.append(f"- MinerU 解析状态: {metadata.get('mineru_parse_status')}")
+            if (
+                metadata.get("queue_policy") == "direct_mineru_no_pdf2md_frontend_queue"
+                or metadata.get("submitted_to_project_queue") is False
+            ):
+                lines.append("- 该 PDF 没有进入财报解析前端队列，也不会写入任何公司 Wiki/入库解析产物目录。")
             if metadata.get("mineru_submit_error"):
                 lines.append(f"- MinerU 提交错误: {metadata.get('mineru_submit_error')}")
             if metadata.get("mineru_parse_error"):
@@ -1511,6 +1833,8 @@ def _is_loop_polluted_assistant_message(content: str) -> bool:
         OUTPUT_LOOP_STOP_MESSAGE in content
         or TOOL_FAILURE_STOP_MESSAGE in content
         or REPEATED_TOOL_CALL_STOP_MESSAGE in content
+        or HISTORY_LOOP_SANITIZED_MESSAGE in content
+        or LEGACY_HISTORY_LOOP_SANITIZED_PREFIX in content
     ):
         return True
     return _detect_output_loop(content) is not None
@@ -1526,6 +1850,24 @@ def _sanitize_assistant_history_reply(content: str) -> str:
     if loop.get("sample"):
         details.append(f"样本：{loop['sample']}")
     return "\n".join(details)
+
+
+def _assistant_reply_for_display(content: str | None) -> str:
+    text = str(content or "")
+    if not text:
+        return ""
+    if _is_loop_polluted_assistant_message(text):
+        return OUTPUT_LOOP_STOP_MESSAGE
+    return text
+
+
+def _failed_run_reply_for_history(content: str | None) -> str:
+    text = str(content or "").strip()
+    if not text:
+        return RUN_FAILED_MESSAGE
+    if _is_loop_polluted_assistant_message(text):
+        return OUTPUT_LOOP_STOP_MESSAGE
+    return text
 
 
 def _diagnose_latest_hermes_session(profile: HermesProfile) -> dict[str, Any] | None:
@@ -1681,6 +2023,8 @@ async def _append_state_event(
 ) -> None:
     if event_name == "delta":
         state.content += str(payload.get("content", ""))
+    elif event_name == "replace":
+        state.content = str(payload.get("content", ""))
     elif event_name == "done":
         state.status = "completed"
         state.done_payload = payload
@@ -1782,15 +2126,31 @@ async def stream_active_run_events(
         if await request.is_disconnected():
             return
 
+        heartbeat: dict[str, str] | None = None
         async with state.condition:
             if next_index >= len(state.events) and state.status == "running":
                 try:
-                    await asyncio.wait_for(state.condition.wait(), timeout=2.0)
+                    await asyncio.wait_for(
+                        state.condition.wait(),
+                        timeout=STREAM_EVENT_HEARTBEAT_SECONDS,
+                    )
                 except asyncio.TimeoutError:
-                    pass
+                    heartbeat = _progress_payload(
+                        status="running",
+                        title="等待模型或工具返回",
+                        detail="后台 Hermes run 仍在运行；本地模型可能正在生成首轮输出，或工具正在执行。",
+                        source="runtime",
+                    )
 
             pending = state.events[next_index:]
             is_terminal = state.status != "running"
+
+        if heartbeat and not pending:
+            yield {
+                "event": "progress",
+                "data": json.dumps(heartbeat, ensure_ascii=False),
+            }
+            continue
 
         for event in pending:
             yield event
@@ -1805,8 +2165,12 @@ def normalize_history(messages: list[ChatMessage], limit: int = HISTORY_LIMIT) -
     for message in messages:
         if message.role not in {"user", "assistant"}:
             continue
+        if not chat_message_has_visible_payload(message):
+            continue
         content = message.content
         if message.role == "assistant":
+            if _is_loop_polluted_assistant_message(content):
+                continue
             content = normalize_evidence_trace_for_display(_sanitize_assistant_history_reply(content))
         item = {"role": message.role, "content": content}
         if normalized and normalized[-1]["role"] == message.role:
@@ -1834,15 +2198,45 @@ async def load_history(
     return normalize_history(list(reversed(result.all())), limit=limit)
 
 
+def _message_attachments(message: ChatMessage) -> list[dict[str, Any]]:
+    attachments: list[dict[str, Any]] = []
+    if getattr(message, "attachments_json", None):
+        try:
+            parsed = json.loads(message.attachments_json or "[]")
+            if isinstance(parsed, list):
+                attachments = [
+                    item for item in parsed
+                    if isinstance(item, dict) and str(item.get("path") or "").strip()
+                ]
+        except Exception:
+            attachments = []
+    return attachments
+
+
+def chat_message_has_visible_payload(message: ChatMessage) -> bool:
+    if str(message.content or "").strip():
+        return True
+    return bool(_message_attachments(message))
+
+
 async def save_message(
     async_session: AsyncSession,
     role: str,
     content: str,
     session_id: str,
+    attachments: Any | None = None,
 ) -> None:
     if role == "assistant":
         content = normalize_evidence_trace_for_display(content)
-    msg = ChatMessage(role=role, content=content, session_id=session_id)
+    attachment_items = _attachments_with_fresh_metadata(attachments)
+    if attachment_items:
+        await _ensure_chatmessage_attachments_column(async_session)
+    msg = ChatMessage(
+        role=role,
+        content=content,
+        session_id=session_id,
+        attachments_json=json.dumps(attachment_items, ensure_ascii=False) if attachment_items else None,
+    )
     async_session.add(msg)
     await async_session.commit()
 
@@ -1852,18 +2246,35 @@ async def chat_history_response(
     session_id: str,
     *,
     limit: int = HISTORY_LIMIT,
-) -> list[ChatMessage]:
+) -> list[dict[str, Any]]:
+    fetch_limit = max(int(limit or HISTORY_LIMIT), 1)
     result = await async_session.exec(
         select(ChatMessage)
         .where(ChatMessage.session_id == session_id)
         .order_by(ChatMessage.id.desc())
-        .limit(limit)
+        .limit(fetch_limit * 3)
     )
-    messages = list(reversed(result.all()))
-    for message in messages:
-        if message.role == "assistant":
-            message.content = normalize_evidence_trace_for_display(message.content)
-    return messages
+    visible_messages = [
+        message
+        for message in reversed(result.all())
+        if chat_message_has_visible_payload(message)
+    ]
+    return [_chat_message_payload(message) for message in visible_messages[-fetch_limit:]]
+
+
+def _chat_message_payload(message: ChatMessage) -> dict[str, Any]:
+    content = message.content or ""
+    if message.role == "assistant":
+        content = normalize_evidence_trace_for_display(_assistant_reply_for_display(content))
+    attachments = _message_attachments(message)
+    return {
+        "id": message.id,
+        "session_id": message.session_id,
+        "role": message.role,
+        "content": content,
+        "created_at": message.created_at,
+        "attachments": attachments,
+    }
 
 
 _LOCAL_MEMORY_BLOCK_RE = re.compile(
@@ -1889,7 +2300,9 @@ def _strip_local_memory_blocks(text: str) -> str:
 
 def _compact_memory_content(role: str, content: str, *, max_chars: int = LOCAL_MEMORY_SNIPPET_CHARS) -> str:
     if role == "assistant":
-        content = normalize_evidence_trace_for_display(_sanitize_assistant_history_reply(content))
+        if _is_loop_polluted_assistant_message(content):
+            return ""
+        content = _sanitize_assistant_history_reply(content)
     content = _strip_local_memory_blocks(content)
     content = _MARKDOWN_IMAGE_RE.sub("[图片附件]", content)
     content = _MARKDOWN_LINK_RE.sub(r"\1", content)
@@ -2221,6 +2634,24 @@ def _context_company_hint(context: Any | None) -> str:
     return " ".join(str(item) for item in values if item)
 
 
+def _forced_context_company_dir(context: Any | None) -> Path | None:
+    raw = _context_dict(context)
+    if not raw or not raw.get("force_company"):
+        return None
+    company = raw.get("company") or {}
+    candidate = company.get("dir")
+    if not candidate:
+        return None
+    try:
+        path = Path(str(candidate)).resolve()
+    except OSError:
+        return None
+    wiki_root = WIKI_ROOT.resolve()
+    if path == wiki_root or wiki_root not in path.parents:
+        return None
+    return path if path.exists() else None
+
+
 def _normalize_financial_text(value: Any) -> str:
     return re.sub(r"[\s（）()_\-：:、,，;；/]+", "", str(value or "").lower())
 
@@ -2238,6 +2669,9 @@ def _load_local_citation_module() -> Any | None:
 def _resolve_company_dir(message: str, context: Any | None = None) -> Path | None:
     if _is_general_assistant_request(message):
         return None
+    forced_company_dir = _forced_context_company_dir(context)
+    if forced_company_dir:
+        return forced_company_dir
     module = _load_local_citation_module()
     finder = getattr(module, "find_company_dir_from_text", None) if module else None
     if not callable(finder):
@@ -2254,7 +2688,126 @@ def _resolve_company_dir(message: str, context: Any | None = None) -> Path | Non
             continue
         if company_dir and Path(company_dir).exists():
             return Path(company_dir)
+    return _resolve_company_dir_from_catalog(message, context)
+
+
+def _resolve_company_dir_from_catalog(message: str, context: Any | None = None) -> Path | None:
+    catalog = _read_json_file(WIKI_ROOT / "_meta" / "company_catalog.json")
+    companies = catalog.get("companies") if isinstance(catalog, dict) else None
+    if not isinstance(companies, list):
+        return None
+
+    haystack = _normalize_financial_text(f"{message}\n{_context_company_hint(context)}")
+    if not haystack:
+        return None
+
+    for company in companies:
+        if not isinstance(company, dict):
+            continue
+        aliases = [
+            company.get("company_id"),
+            company.get("stock_code"),
+            company.get("company_short_name"),
+            company.get("company_full_name"),
+            *((company.get("aliases") or []) if isinstance(company.get("aliases"), list) else []),
+        ]
+        normalized_aliases = [
+            _normalize_financial_text(alias)
+            for alias in aliases
+            if alias not in (None, "")
+        ]
+        if not any(alias and alias in haystack for alias in normalized_aliases):
+            continue
+        rel_path = company.get("company_path") or f"companies/{company.get('company_id') or ''}"
+        company_dir = WIKI_ROOT / str(rel_path)
+        if company_dir.exists():
+            return company_dir
     return None
+
+
+def _resolve_company_dirs_from_catalog(message: str, context: Any | None = None, *, limit: int = 4) -> list[Path]:
+    catalog = _read_json_file(WIKI_ROOT / "_meta" / "company_catalog.json")
+    companies = catalog.get("companies") if isinstance(catalog, dict) else None
+    if not isinstance(companies, list):
+        return []
+
+    haystack = _normalize_financial_text(f"{message}\n{_context_company_hint(context)}")
+    if not haystack:
+        return []
+
+    matches: list[tuple[int, str, Path]] = []
+    seen: set[Path] = set()
+    for company in companies:
+        if not isinstance(company, dict):
+            continue
+        aliases = [
+            company.get("company_id"),
+            company.get("stock_code"),
+            company.get("company_short_name"),
+            company.get("company_full_name"),
+            *((company.get("aliases") or []) if isinstance(company.get("aliases"), list) else []),
+        ]
+        normalized_aliases = [
+            _normalize_financial_text(alias)
+            for alias in aliases
+            if alias not in (None, "")
+        ]
+        matched_aliases = [alias for alias in normalized_aliases if alias and alias in haystack]
+        if not matched_aliases:
+            continue
+        rel_path = company.get("company_path") or f"companies/{company.get('company_id') or ''}"
+        company_dir = WIKI_ROOT / str(rel_path)
+        if not company_dir.exists() or company_dir in seen:
+            continue
+        seen.add(company_dir)
+        best_alias = max(matched_aliases, key=len)
+        matches.append((len(best_alias), best_alias, company_dir))
+    matches.sort(key=lambda item: (-item[0], item[1], str(item[2])))
+    return [company_dir for _score, _alias, company_dir in matches[:limit]]
+
+
+def _resolve_company_dirs(message: str, context: Any | None = None, *, limit: int = 4) -> list[Path]:
+    if _is_general_assistant_request(message):
+        return []
+    dirs = _resolve_company_dirs_from_catalog(message, context, limit=limit)
+    first = _resolve_company_dir(message, context)
+    if first and first not in dirs:
+        dirs.insert(0, first)
+    output: list[Path] = []
+    seen: set[Path] = set()
+    for company_dir in dirs:
+        if company_dir in seen:
+            continue
+        seen.add(company_dir)
+        output.append(company_dir)
+        if len(output) >= limit:
+            break
+    return output
+
+
+def _company_query_prefix(company_dir: Path) -> str:
+    company = _read_json_file(company_dir / "company.json") or {}
+    return (
+        company.get("company_short_name")
+        or company.get("company_full_name")
+        or (company_dir.name.split("-", 1)[1] if "-" in company_dir.name else company_dir.name)
+    )
+
+
+def _context_for_company_dir(company_dir: Path) -> dict[str, Any]:
+    company = _read_json_file(company_dir / "company.json") or {}
+    return {
+        "force_company": True,
+        "company": {
+            "name": company.get("company_short_name") or company.get("company_full_name") or _company_query_prefix(company_dir),
+            "code": company.get("stock_code") or company_dir.name.split("-", 1)[0],
+            "dir": str(company_dir),
+        }
+    }
+
+
+def _message_for_company(message: str, company_dir: Path) -> str:
+    return f"{_company_query_prefix(company_dir)} {message}"
 
 
 def _report_text_blob(report: dict[str, Any]) -> str:
@@ -2389,6 +2942,7 @@ def _company_artifact_paths(company_dir: Path, report_id: str) -> dict[str, Path
         "report_md": [f"reports/{report_id}/report.md"],
         "report_json": [f"reports/{report_id}/report.json"],
         "document_full": [f"reports/{report_id}/document_full.json"],
+        "evidence_semantic": ["semantic/evidence_semantic.json"],
         "retrieval_index": ["semantic/retrieval_index.json"],
         "document_links": ["semantic/document_links.json"],
         "note_links": ["semantic/note_links.json"],
@@ -2518,6 +3072,18 @@ def _fallback_search_terms(message: str, company_dir: Path) -> list[str]:
     return sorted(dict.fromkeys(terms), key=len, reverse=True)[:8]
 
 
+def _specific_fulltext_terms(terms: list[str]) -> list[str]:
+    specific: list[str] = []
+    for term in terms:
+        normalized = _normalize_search_text(term)
+        if not normalized:
+            continue
+        if any(normalized == _normalize_search_text(generic) for generic in REPORT_FULLTEXT_GENERIC_TERMS):
+            continue
+        specific.append(term)
+    return specific
+
+
 def _line_match_score(line: str, terms: list[str]) -> int:
     normalized_line = _normalize_search_text(line)
     score = 0
@@ -2532,6 +3098,11 @@ def _line_match_score(line: str, terms: list[str]) -> int:
     if re.search(r"\d", line):
         score += 3
     return score
+
+
+def _line_matches_any_term(line: str, terms: list[str]) -> bool:
+    normalized_line = _normalize_search_text(line)
+    return any(_normalize_search_text(term) in normalized_line for term in terms if _normalize_search_text(term))
 
 
 def _snippet_window(lines: list[str], line_number: int, *, radius: int = 2) -> str:
@@ -2648,6 +3219,9 @@ def _wiki_fulltext_fallback_result(message: str, context: Any | None = None) -> 
     terms = _fallback_search_terms(message, company_dir)
     if not terms:
         return None
+    specific_terms = _specific_fulltext_terms(terms)
+    if not specific_terms:
+        return None
 
     company = _read_json_file(company_dir / "company.json") or {}
     rows: list[dict[str, Any]] = []
@@ -2668,6 +3242,8 @@ def _wiki_fulltext_fallback_result(message: str, context: Any | None = None) -> 
         seen_lines: set[int] = set()
         for score, line_number, _line in scored_lines[: REPORT_FULLTEXT_MAX_SNIPPETS * 2]:
             if any(abs(line_number - seen) <= 1 for seen in seen_lines):
+                continue
+            if not _line_matches_any_term(_line, specific_terms):
                 continue
             seen_lines.add(line_number)
             table = _nearest_table_meta(tables, line_number)
@@ -2697,6 +3273,8 @@ def _wiki_fulltext_fallback_result(message: str, context: Any | None = None) -> 
             items = _document_full_text_items(document_full, terms)
             items.sort(key=lambda item: (-int(item.get("score") or 0), int(item.get("order") or 0)))
             for item in items:
+                if not _line_matches_any_term(str(item.get("text") or ""), specific_terms):
+                    continue
                 key = (item.get("pdf_page"), item.get("table_index"), item.get("md_line"), item.get("text"))
                 if key in existing_keys:
                     continue
@@ -2817,7 +3395,9 @@ def build_company_wiki_scope_context(message: str, context: Any | None = None) -
         f"- 公司: {company_name} / 代码 {stock_code} / company_id={company_dir.name}",
         f"- 公司目录: {company_dir}",
         f"- 主报告: report_id={report_id}, task_id={report.get('task_id') or '未返回'}",
-        "- 数据优先级: 三大表 `three_statements.json` > 核心指标 `key_metrics.json` > `evidence/evidence_index.json` / semantic > 完整 `reports/<report_id>/report.md` > 完整 `reports/<report_id>/document_full.json` > PostgreSQL fallback。",
+        "- 数据优先级: 三大表 `three_statements.json` > 核心指标 `key_metrics.json` > legacy `evidence/evidence_index.json` / `evidence/pdf_refs.json` > semantic `evidence_semantic.json` / `retrieval_index.json` > `reports/<report_id>/report.json` 的 tables > 完整 `reports/<report_id>/report.md` > 完整 `reports/<report_id>/document_full.json` > PostgreSQL fallback。",
+        "- 深度回溯协议: 任何一层证据文件存在但为空、字段为 `未返回`、或没有可打开 `/api/pdf_page` / `/api/source` 链接时，不得下结论说“无法溯源”；必须继续检查下一层，尤其是 `report.json.tables`、`document_full.content_list_enhanced.tables` 和 semantic evidence。",
+        "- 溯源合格标准: 至少给出 `task_id` + `pdf_page` 或 `table_index`，并优先生成 `/api/pdf_page/{task_id}/{page}`、`/api/source/{task_id}/page/{page}`、`/api/source/{task_id}/table/{table_index}`。`pdf_page=未返回` 或 `table_index=未返回` 只能作为临时状态，不能作为最终证据充分结论。",
         "- 工作流约束: 先基于三大表确认金额、期间和表格来源，再用附注/semantic 解释构成或原因；不得用附注表替代三大表主表口径。",
         "- 兜底约束: 不得读取 `graph/report.md` 作为完整报告；不得把 `reports/<report_id>/report.json` 当作 full json。完整解析容器固定为 `document_full.json`。",
     ]
@@ -2829,6 +3409,7 @@ def build_company_wiki_scope_context(message: str, context: Any | None = None) -
         ("校验结果", "validation"),
         ("证据索引", "evidence_index"),
         ("PDF页码映射", "pdf_refs"),
+        ("语义证据", "evidence_semantic"),
         ("年报Markdown", "report_md"),
         ("完整full JSON", "document_full"),
         ("年报JSON", "report_json"),
@@ -2982,7 +3563,27 @@ def _question_needs_three_statement_context(message: str, context: Any | None = 
         return True
     if any(term.lower() in text.lower() for term in CORE_KEY_METRIC_TERMS):
         return True
-    return any(term in text for term in ("财务", "业绩", "表现", "怎么样", "如何", "核心数据", "主要数据", "基本面", "经营情况"))
+    return any(
+        term in text
+        for term in (
+            "财务",
+            "业绩",
+            "表现",
+            "分析",
+            "评价",
+            "评估",
+            "对比",
+            "趋势",
+            "风险",
+            "亮点",
+            "怎么样",
+            "如何",
+            "核心数据",
+            "主要数据",
+            "基本面",
+            "经营情况",
+        )
+    )
 
 
 def _three_statement_core_result(message: str, context: Any | None = None) -> dict[str, Any] | None:
@@ -3137,7 +3738,23 @@ def _is_human_capital_query(message: str) -> bool:
     text = re.sub(r"\s+", "", message or "")
     if not text or _is_general_assistant_request(text):
         return False
-    return any(term in text for term in HUMAN_CAPITAL_QUERY_TERMS)
+    return any(term in text for term in HUMAN_CAPITAL_QUERY_TERMS) or any(
+        term in text
+        for term in (
+            "员工人数",
+            "员工总数",
+            "在职员工",
+            "研发人员",
+            "研发人员情况",
+        )
+    )
+
+
+def _is_human_efficiency_query(message: str) -> bool:
+    text = re.sub(r"\s+", "", message or "")
+    if not text or _is_general_assistant_request(text):
+        return False
+    return any(term in text for term in HUMAN_EFFICIENCY_QUERY_TERMS)
 
 
 def _human_capital_table_score(table: dict[str, Any]) -> int:
@@ -3540,6 +4157,1153 @@ def build_direct_human_capital_reply(message: str, context: Any | None = None) -
     return render_human_capital_markdown(result)
 
 
+def _parse_number(value: Any) -> float | None:
+    text = str(value or "").replace(",", "").replace("€", "").replace("%", "").strip()
+    if text in {"", "-", "未返回", "N/A", "None", "null"}:
+        return None
+    match = re.search(r"-?\d+(?:\.\d+)?", text)
+    if not match:
+        return None
+    try:
+        return float(match.group(0))
+    except ValueError:
+        return None
+
+
+def _row_numeric_values(row: list[str] | None) -> list[float]:
+    values: list[float] = []
+    for cell in (row or [])[1:]:
+        text = str(cell or "").strip()
+        if not text or re.fullmatch(r"\[\d+\]", text):
+            continue
+        value = _parse_number(text)
+        if value is not None:
+            values.append(value)
+    return values
+
+
+def _find_report_table(tables: list[dict[str, Any]], *terms: str) -> dict[str, Any] | None:
+    normalized_terms = [_normalize_financial_text(term) for term in terms if term]
+    if not normalized_terms:
+        return None
+    candidates: list[tuple[int, int, dict[str, Any]]] = []
+    for table in tables:
+        text = _normalize_financial_text(" ".join(str(table.get(key) or "") for key in ("heading", "preview", "unit")))
+        score = sum(1 for term in normalized_terms if term and term in text)
+        if score <= 0:
+            continue
+        candidates.append((score, int(table.get("line") or 10**9), table))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (-item[0], item[1], int(item[2].get("table_index") or 10**9)))
+    return candidates[0][2]
+
+
+def _find_group_income_statement_table(tables: list[dict[str, Any]], report_md: Path) -> dict[str, Any] | None:
+    candidates: list[tuple[float, int, dict[str, Any]]] = []
+    for table in tables:
+        text = _normalize_financial_text(" ".join(str(table.get(key) or "") for key in ("heading", "preview", "unit")))
+        if "statementofincome" not in text or "salesrevenue" not in text:
+            continue
+        row = _row_by_label(_parse_report_table_rows(report_md, table.get("line")), "Sales revenue")
+        values = _row_numeric_values(row)
+        if not values:
+            continue
+        candidates.append((values[0], int(table.get("line") or 10**9), table))
+    if not candidates:
+        return _find_report_table(tables, "Statement of income", "Sales revenue")
+    candidates.sort(key=lambda item: (-item[0], item[1], int(item[2].get("table_index") or 10**9)))
+    return candidates[0][2]
+
+
+def _find_average_employee_table(tables: list[dict[str, Any]], report_md: Path) -> dict[str, Any] | None:
+    candidates: list[tuple[int, int, dict[str, Any]]] = []
+    for table in tables:
+        text = _normalize_financial_text(" ".join(str(table.get(key) or "") for key in ("heading", "preview", "unit")))
+        if "averagenumberofemployees" not in text:
+            continue
+        rows = _parse_report_table_rows(report_md, table.get("line"))
+        labels = {_normalize_financial_text(row[0]) for row in rows if row}
+        score = 1
+        if _normalize_financial_text("BASF Group") in labels:
+            score += 10
+        if _normalize_financial_text("Europe") in labels and _normalize_financial_text("North America") in labels:
+            score += 10
+        candidates.append((score, int(table.get("line") or 10**9), table))
+    if not candidates:
+        return _find_report_table(tables, "Average number of employees")
+    candidates.sort(key=lambda item: (-item[0], item[1], int(item[2].get("table_index") or 10**9)))
+    return candidates[0][2]
+
+
+def _latest_statement_rows_for_company(company_dir: Path, report_id: str) -> list[dict[str, Any]]:
+    metrics_file = _company_artifact_paths(company_dir, report_id).get("three_statements")
+    if not metrics_file:
+        return []
+    payload = _read_json_file(metrics_file)
+    if not isinstance(payload, dict):
+        return []
+    records = _latest_records_by_statement(_iter_metric_records(payload.get("data") or payload))
+    return [
+        _statement_record_to_row(record, report_id, metrics_file, company_dir)
+        for record in records
+    ]
+
+
+def _find_statement_metric_row(rows: list[dict[str, Any]], aliases: tuple[str, ...]) -> dict[str, Any] | None:
+    normalized_aliases = [_normalize_financial_text(alias) for alias in aliases if alias]
+    for row in rows:
+        key = _normalize_financial_text(row.get("metric_key"))
+        name = _normalize_financial_text(row.get("metric_name"))
+        if any(alias and (alias == key or alias in name) for alias in normalized_aliases):
+            return row
+    return None
+
+
+def _human_capital_result_for_company(company_dir: Path) -> dict[str, Any] | None:
+    return _human_capital_result(
+        f"{_company_query_prefix(company_dir)} 员工情况",
+        _context_for_company_dir(company_dir),
+    )
+
+
+def _employee_total_from_human_capital(result: dict[str, Any] | None) -> int | None:
+    sections = (result or {}).get("sections") or {}
+    for label, value in sections.get("scale") or []:
+        if label == "在职员工的数量合计":
+            return _parse_count(value)
+    for rows in (sections.get("profession") or [], sections.get("education") or []):
+        for label, value in rows:
+            if label == "合计":
+                count = _parse_count(value)
+                if count:
+                    return count
+    return None
+
+
+def _find_employee_compensation_table(
+    tables: list[dict[str, Any]],
+    report_md: Path,
+) -> tuple[dict[str, Any], list[str], float | None] | None:
+    candidates: list[tuple[int, int, dict[str, Any], list[str], float | None]] = []
+    for table in tables:
+        if not isinstance(table, dict):
+            continue
+        text = _normalize_financial_text(" ".join(str(table.get(key) or "") for key in ("heading", "preview", "unit")))
+        score = 0
+        if _normalize_financial_text("应付职工薪酬") in text:
+            score += 30
+        if _normalize_financial_text("短期薪酬") in text:
+            score += 20
+        if _normalize_financial_text("离职后福利") in text:
+            score += 20
+        if score <= 0:
+            continue
+        rows = _parse_report_table_rows(report_md, table.get("line"))
+        total_row = _row_by_label(rows, "合计")
+        values = _row_numeric_values(total_row)
+        if total_row:
+            score += 20
+        if len(values) >= 4:
+            score += 20
+        increase = values[1] if len(values) > 1 else None
+        candidates.append((score, int(table.get("line") or 10**9), table, total_row or [], increase))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (-item[0], item[1], int(item[2].get("table_index") or 10**9)))
+    _score, _line, table, row, increase = candidates[0]
+    return table, row, increase
+
+
+def _generic_human_efficiency_result(message: str, context: Any | None = None) -> dict[str, Any] | None:
+    company_dir = _resolve_company_dir(message, context)
+    if not company_dir:
+        return None
+    report = _primary_report_for_company(company_dir, message)
+    report_id = str(report.get("report_id") or "2025-annual")
+    report_md = company_dir / "reports" / report_id / "report.md"
+    report_json = _read_json_file(company_dir / "reports" / report_id / "report.json") or {}
+    tables = report_json.get("tables") if isinstance(report_json, dict) else []
+    if not isinstance(tables, list):
+        tables = []
+
+    statement_rows = _latest_statement_rows_for_company(company_dir, report_id)
+    revenue_row = _find_statement_metric_row(statement_rows, CORE_KEY_METRIC_ALIASES["营业收入"])
+    parent_profit_row = _find_statement_metric_row(statement_rows, CORE_KEY_METRIC_ALIASES["归母净利润"])
+    net_profit_row = _find_statement_metric_row(statement_rows, CORE_KEY_METRIC_ALIASES["净利润"])
+    employee_result = _human_capital_result_for_company(company_dir)
+    employee_total = _employee_total_from_human_capital(employee_result)
+    compensation = _find_employee_compensation_table(tables, report_md)
+
+    revenue = _parse_number((revenue_row or {}).get("raw_value") or (revenue_row or {}).get("normalized_value"))
+    parent_profit = _parse_number((parent_profit_row or {}).get("raw_value") or (parent_profit_row or {}).get("normalized_value"))
+    net_profit = _parse_number((net_profit_row or {}).get("raw_value") or (net_profit_row or {}).get("normalized_value"))
+    compensation_table: dict[str, Any] | None = None
+    compensation_row: list[str] = []
+    compensation_increase: float | None = None
+    if compensation:
+        compensation_table, compensation_row, compensation_increase = compensation
+
+    if not revenue or not employee_total:
+        return None
+
+    company = _read_json_file(company_dir / "company.json") or {}
+    return {
+        "mode": "generic_cny",
+        "company_id": company_dir.name,
+        "company_name": company.get("company_short_name") or company.get("company_full_name") or company_dir.name,
+        "report_id": report_id,
+        "task_id": report.get("task_id"),
+        "rows": {
+            "revenue": revenue_row,
+            "parent_profit": parent_profit_row,
+            "net_profit": net_profit_row,
+        },
+        "employee_result": employee_result,
+        "compensation_table": compensation_table,
+        "compensation_row": compensation_row,
+        "values": {
+            "revenue_2025": revenue,
+            "parent_profit_2025": parent_profit,
+            "net_profit_2025": net_profit,
+            "employees_2025": employee_total,
+            "compensation_increase_2025": compensation_increase,
+        },
+    }
+
+
+def _parse_report_table_rows(report_md: Path, line: Any) -> list[list[str]]:
+    module = _load_note_detail_module()
+    extract = getattr(module, "extract_table_html", None) if module else None
+    parser = getattr(module, "parse_html_table", None) if module else None
+    if not callable(extract) or not callable(parser):
+        return []
+    md_line = _safe_int(line)
+    if not md_line:
+        return []
+    try:
+        parsed = parser(extract(report_md, md_line) or "")
+    except Exception:
+        return []
+    rows = parsed.get("rows") if isinstance(parsed, dict) else None
+    return [row for row in rows if isinstance(row, list)] if isinstance(rows, list) else []
+
+
+def _row_by_label(rows: list[list[str]], label: str) -> list[str] | None:
+    normalized_label = _normalize_financial_text(label)
+    for row in rows:
+        if row and normalized_label in _normalize_financial_text(row[0]):
+            return row
+    return None
+
+
+def _table_source_links(task_id: Any, pdf_page: Any, table_index: Any) -> str:
+    links: list[str] = []
+    pdf_url = _evidence_url(task_id, pdf_page, table_index, "pdf")
+    page_url = _evidence_url(task_id, pdf_page, table_index, "page")
+    table_url = _evidence_url(task_id, pdf_page, table_index, "table")
+    if pdf_url:
+        links.append(f"[打开PDF页]({pdf_url})")
+    if page_url:
+        links.append(f"[查看页来源]({page_url})")
+    if table_url:
+        links.append(f"[查看表格]({table_url})")
+    return "，".join(links)
+
+
+def _table_trace(
+    index: int,
+    *,
+    source_type: str,
+    file: str,
+    metric: str,
+    report_id: str,
+    task_id: Any,
+    table: dict[str, Any],
+) -> str:
+    pdf_page = table.get("pdf_page_number") or table.get("pdf_page") or "未返回"
+    table_index = table.get("table_index") if table.get("table_index") not in (None, "") else "未返回"
+    md_line = table.get("line") or table.get("md_line") or table.get("markdown_line") or "未返回"
+    links = _table_source_links(task_id, pdf_page, table_index)
+    return (
+        f"[H{index}] source_type={source_type}, file={file}, metric={metric}, period={report_id}, "
+        f"task_id={task_id or '未返回'}, pdf_page={pdf_page}, table_index={table_index}, md_line={md_line}"
+        + (f"，{links}" if links else "")
+    )
+
+
+def _human_efficiency_result(message: str, context: Any | None = None) -> dict[str, Any] | None:
+    if not _is_human_efficiency_query(message):
+        return None
+    company_dir = _resolve_company_dir(message, context)
+    if not company_dir:
+        return None
+    report = _primary_report_for_company(company_dir, message)
+    report_id = str(report.get("report_id") or "2025-annual")
+    report_md = company_dir / "reports" / report_id / "report.md"
+    report_json = _read_json_file(company_dir / "reports" / report_id / "report.json") or {}
+    tables = report_json.get("tables") if isinstance(report_json, dict) else []
+    if not isinstance(tables, list):
+        return None
+
+    income_table = _find_group_income_statement_table(tables, report_md)
+    personnel_table = _find_report_table(tables, "Personnel expenses")
+    employees_table = _find_report_table(tables, "Number of employees as of December")
+    average_employees_table = _find_average_employee_table(tables, report_md)
+    regional_sales_table = _find_report_table(tables, "Regions 2025", "Location of company", "Sales")
+    if not all((income_table, personnel_table, employees_table)):
+        return _generic_human_efficiency_result(message, context)
+
+    income_row = _row_by_label(_parse_report_table_rows(report_md, income_table.get("line")), "Sales revenue")
+    personnel_row = _row_by_label(_parse_report_table_rows(report_md, personnel_table.get("line")), "Personnel expenses")
+    employee_rows = _parse_report_table_rows(report_md, employees_table.get("line"))
+    avg_employee_rows = _parse_report_table_rows(report_md, average_employees_table.get("line") if average_employees_table else None)
+    employees_group_row = _row_by_label(employee_rows, "BASF Group")
+    avg_employees_group_row = _row_by_label(avg_employee_rows, "BASF Group")
+
+    revenue_values = _row_numeric_values(income_row)
+    personnel_values = _row_numeric_values(personnel_row)
+    employee_values_group = _row_numeric_values(employees_group_row)
+    avg_employee_values_group = _row_numeric_values(avg_employees_group_row)
+    revenue_2025 = revenue_values[0] if len(revenue_values) > 0 else None
+    revenue_2024 = revenue_values[1] if len(revenue_values) > 1 else None
+    personnel_2025 = personnel_values[0] if len(personnel_values) > 0 else None
+    personnel_2024 = personnel_values[1] if len(personnel_values) > 1 else None
+    employees_2025 = employee_values_group[0] if len(employee_values_group) > 0 else None
+    employees_2024 = employee_values_group[1] if len(employee_values_group) > 1 else None
+    avg_employees_2025 = avg_employee_values_group[0] if len(avg_employee_values_group) > 0 else None
+    avg_employees_2024 = avg_employee_values_group[1] if len(avg_employee_values_group) > 1 else None
+
+    regional_rows: list[dict[str, Any]] = []
+    if regional_sales_table:
+        regional_sales_rows = _parse_report_table_rows(report_md, regional_sales_table.get("line"))
+        location_company_sales_seen = False
+        for row in regional_sales_rows:
+            if row and _normalize_financial_text(row[0]) == _normalize_financial_text("Location of company"):
+                location_company_sales_seen = True
+                continue
+            if not location_company_sales_seen or not row or _normalize_financial_text(row[0]) != "sales":
+                continue
+            region_specs = [
+                ("Europe", "Europe", 2),
+                ("North America", "North America", 4),
+                ("Asia Pacific", "Asia Pacific", 5),
+                ("South America, Africa and Middle East", "South America, Africa, Middle East", 6),
+            ]
+            employee_values = {
+                _normalize_financial_text(employee_row[0]): _row_numeric_values(employee_row)[0]
+                for employee_row in employee_rows
+                if employee_row and _row_numeric_values(employee_row)
+            }
+            for region, employee_label, sales_index in region_specs:
+                sales = _parse_number(row[sales_index]) if len(row) > sales_index else None
+                employee_count = employee_values.get(_normalize_financial_text(employee_label))
+                if sales is None or employee_count is None:
+                    continue
+                regional_rows.append(
+                    {
+                        "region": region,
+                        "sales_million_eur": sales,
+                        "employees": employee_count,
+                        "revenue_per_employee_thousand_eur": sales / employee_count * 1000,
+                    }
+                )
+            break
+
+    company = _read_json_file(company_dir / "company.json") or {}
+    return {
+        "company_id": company_dir.name,
+        "company_name": company.get("company_short_name") or company.get("company_full_name") or company_dir.name,
+        "report_id": report_id,
+        "task_id": report.get("task_id"),
+        "tables": {
+            "income": income_table,
+            "personnel": personnel_table,
+            "employees": employees_table,
+            "average_employees": average_employees_table,
+            "regional_sales": regional_sales_table,
+        },
+        "values": {
+            "revenue_2025": revenue_2025,
+            "revenue_2024": revenue_2024,
+            "personnel_2025": personnel_2025,
+            "personnel_2024": personnel_2024,
+            "employees_2025": employees_2025,
+            "employees_2024": employees_2024,
+            "avg_employees_2025": avg_employees_2025,
+            "avg_employees_2024": avg_employees_2024,
+        },
+        "regional_rows": regional_rows,
+    }
+
+
+def _fmt_number(value: Any, digits: int = 1) -> str:
+    if value is None:
+        return "未返回"
+    if isinstance(value, (int, float)):
+        if float(value).is_integer():
+            return f"{int(value):,}"
+        return f"{value:,.{digits}f}"
+    return str(value)
+
+
+def _fmt_wanyuan(value: Any) -> str:
+    if value is None:
+        return "未返回"
+    try:
+        return f"{float(value) / 10000:,.1f}万元"
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _statement_row_table(row: dict[str, Any] | None) -> dict[str, Any]:
+    return {
+        "pdf_page_number": (row or {}).get("pdf_page"),
+        "table_index": (row or {}).get("table_index"),
+        "line": (row or {}).get("md_line"),
+    }
+
+
+def _render_generic_human_efficiency_evidence_markdown(result: dict[str, Any]) -> str:
+    values = result.get("values") or {}
+    rows = result.get("rows") or {}
+    task_id = result.get("task_id")
+    report_id = str(result.get("report_id") or "2025-annual")
+    revenue = values.get("revenue_2025")
+    parent_profit = values.get("parent_profit_2025")
+    net_profit = values.get("net_profit_2025")
+    employees = values.get("employees_2025")
+    compensation = values.get("compensation_increase_2025")
+    per_revenue = revenue / employees if revenue and employees else None
+    profit_base = parent_profit if parent_profit is not None else net_profit
+    per_profit = profit_base / employees if profit_base and employees else None
+    per_compensation = compensation / employees if compensation and employees else None
+
+    employee_result = result.get("employee_result") or {}
+    employee_table = {
+        "pdf_page_number": employee_result.get("pdf_page"),
+        "table_index": employee_result.get("table_index"),
+        "line": employee_result.get("md_line"),
+    }
+    compensation_table = result.get("compensation_table") or {}
+
+    lines = [
+        "## 财务指标溯源补充",
+        "- 后端已按指标重新定位 PDF 页和表格；以下为本轮人效分析中财务指标/派生指标的可审计来源。",
+        "",
+        "| 指标 | 数值/公式 | 口径 | PDF页/表格 |",
+        "| --- | --- | --- | --- |",
+        (
+            f"| 营业收入 | 2025: {_fmt_number(revenue, 2)} 元 | 合并利润表 / 营业收入 | "
+            f"pdf_page={(rows.get('revenue') or {}).get('pdf_page') or '未返回'}, "
+            f"table_index={(rows.get('revenue') or {}).get('table_index') or '未返回'} |"
+        ),
+        (
+            f"| 年末员工数 | 2025: {_fmt_number(employees, 0)} 人 | 报告期末母公司和主要子公司的员工情况 / 在职员工的数量合计 | "
+            f"pdf_page={employee_table.get('pdf_page_number') or '未返回'}, "
+            f"table_index={employee_table.get('table_index') or '未返回'} |"
+        ),
+        (
+            f"| 人均营收 | {_fmt_number(revenue, 2)} 元 / {_fmt_number(employees, 0)} 人 = {_fmt_wanyuan(per_revenue)}/人 | "
+            "派生计算，分子=营业收入，分母=年末员工数 | 见营业收入 + 年末员工数来源 |"
+        ),
+    ]
+    if profit_base is not None:
+        profit_label = "归母净利润" if parent_profit is not None else "净利润"
+        profit_row = rows.get("parent_profit") if parent_profit is not None else rows.get("net_profit")
+        lines.extend(
+            [
+                (
+                    f"| {profit_label} | 2025: {_fmt_number(profit_base, 2)} 元 | 合并利润表 / {profit_label} | "
+                    f"pdf_page={(profit_row or {}).get('pdf_page') or '未返回'}, "
+                    f"table_index={(profit_row or {}).get('table_index') or '未返回'} |"
+                ),
+                (
+                    f"| 人均{profit_label} | {_fmt_number(profit_base, 2)} 元 / {_fmt_number(employees, 0)} 人 = {_fmt_wanyuan(per_profit)}/人 | "
+                    f"派生计算，分子={profit_label}，分母=年末员工数 | 见{profit_label} + 年末员工数来源 |"
+                ),
+            ]
+        )
+    if compensation is not None:
+        lines.extend(
+            [
+                (
+                    f"| 人力成本 | 2025 本期增加: {_fmt_number(compensation, 2)} 元 | 应付职工薪酬列示 / 合计 / 本期增加 | "
+                    f"pdf_page={compensation_table.get('pdf_page_number') or compensation_table.get('pdf_page') or '未返回'}, "
+                    f"table_index={compensation_table.get('table_index') or '未返回'} |"
+                ),
+                (
+                    f"| 人均人力成本 | {_fmt_number(compensation, 2)} 元 / {_fmt_number(employees, 0)} 人 = {_fmt_wanyuan(per_compensation)}/人 | "
+                    "派生计算，分子=应付职工薪酬本期增加，分母=年末员工数 | 见人力成本 + 年末员工数来源 |"
+                ),
+            ]
+        )
+
+    lines.extend(["", "## 指标级引用来源"])
+    refs = [
+        ("营业收入", "wiki_metrics", (rows.get("revenue") or {}).get("file") or "metrics/three_statements.json", _statement_row_table(rows.get("revenue"))),
+        ("年末员工数", "wiki_report_table", f"reports/{report_id}/report.md", employee_table),
+    ]
+    if parent_profit is not None:
+        refs.append(("归母净利润", "wiki_metrics", (rows.get("parent_profit") or {}).get("file") or "metrics/three_statements.json", _statement_row_table(rows.get("parent_profit"))))
+    elif net_profit is not None:
+        refs.append(("净利润", "wiki_metrics", (rows.get("net_profit") or {}).get("file") or "metrics/three_statements.json", _statement_row_table(rows.get("net_profit"))))
+    if compensation_table:
+        refs.append(("应付职工薪酬", "wiki_report_table", f"reports/{report_id}/report.md", compensation_table))
+    for index, (metric, source_type, file, table) in enumerate(refs, start=1):
+        lines.append(
+            _table_trace(
+                index,
+                source_type=source_type,
+                file=file,
+                metric=metric,
+                report_id=report_id,
+                task_id=task_id,
+                table=table or {},
+            )
+        )
+    return "\n".join(lines)
+
+
+def render_human_efficiency_evidence_markdown(result: dict[str, Any]) -> str:
+    if result.get("mode") == "generic_cny":
+        return _render_generic_human_efficiency_evidence_markdown(result)
+
+    values = result.get("values") or {}
+    tables = result.get("tables") or {}
+    task_id = result.get("task_id")
+    report_id = str(result.get("report_id") or "2025-annual")
+    revenue_2025 = values.get("revenue_2025")
+    personnel_2025 = values.get("personnel_2025")
+    employees_2025 = values.get("employees_2025")
+    per_revenue = revenue_2025 / employees_2025 * 1000 if revenue_2025 and employees_2025 else None
+    per_personnel = personnel_2025 / employees_2025 * 1000 if personnel_2025 and employees_2025 else None
+
+    lines = [
+        "## 财务指标溯源补充",
+        "- 后端已按指标重新定位 PDF 页和表格；以下为本轮人效分析中财务指标/派生指标的可审计来源。",
+        "",
+        "| 指标 | 数值/公式 | 口径 | PDF页/表格 |",
+        "| --- | --- | --- | --- |",
+    ]
+    income_table = tables.get("income") or {}
+    personnel_table = tables.get("personnel") or {}
+    employees_table = tables.get("employees") or {}
+    regional_sales_table = tables.get("regional_sales") or {}
+    lines.append(
+        f"| 营业收入 | 2025: €{_fmt_number(revenue_2025, 0)} million；2024: €{_fmt_number(values.get('revenue_2024'), 0)} million | Statement of income / Sales revenue | pdf_page={income_table.get('pdf_page_number') or income_table.get('pdf_page') or '未返回'}, table_index={income_table.get('table_index') or '未返回'} |"
+    )
+    lines.append(
+        f"| 人力成本 | 2025: €{_fmt_number(personnel_2025, 0)} million；2024: €{_fmt_number(values.get('personnel_2024'), 0)} million | Personnel expenses | pdf_page={personnel_table.get('pdf_page_number') or personnel_table.get('pdf_page') or '未返回'}, table_index={personnel_table.get('table_index') or '未返回'} |"
+    )
+    lines.append(
+        f"| 年末员工数 | 2025: {_fmt_number(employees_2025, 0)}；2024: {_fmt_number(values.get('employees_2024'), 0)} | Number of employees as of December 31 | pdf_page={employees_table.get('pdf_page_number') or employees_table.get('pdf_page') or '未返回'}, table_index={employees_table.get('table_index') or '未返回'} |"
+    )
+    lines.append(
+        f"| 人均营收 | €{_fmt_number(revenue_2025, 0)} million / {_fmt_number(employees_2025, 0)} = €{_fmt_number(per_revenue, 1)} thousand/人 | 派生计算，分子=营业收入，分母=年末员工数 | 见营业收入 + 年末员工数来源 |"
+    )
+    lines.append(
+        f"| 人均人力成本 | €{_fmt_number(personnel_2025, 0)} million / {_fmt_number(employees_2025, 0)} = €{_fmt_number(per_personnel, 1)} thousand/人 | 派生计算，分子=Personnel expenses，分母=年末员工数 | 见人力成本 + 年末员工数来源 |"
+    )
+    if result.get("regional_rows"):
+        for row in result["regional_rows"]:
+            lines.append(
+                f"| {row['region']} 人均营收 | €{_fmt_number(row['sales_million_eur'], 0)} million / {_fmt_number(row['employees'], 0)} = €{_fmt_number(row['revenue_per_employee_thousand_eur'], 1)} thousand/人 | 区域按 location of company sales / 区域年末员工数 | sales: pdf_page={regional_sales_table.get('pdf_page_number') or regional_sales_table.get('pdf_page') or '未返回'}, table_index={regional_sales_table.get('table_index') or '未返回'}；employees: pdf_page={employees_table.get('pdf_page_number') or employees_table.get('pdf_page') or '未返回'}, table_index={employees_table.get('table_index') or '未返回'} |"
+            )
+
+    lines.extend(["", "## 指标级引用来源"])
+    refs = [
+        ("营业收入", "wiki_report_table", "reports/%s/report.md" % report_id, income_table),
+        ("人力成本", "wiki_report_table", "reports/%s/report.md" % report_id, personnel_table),
+        ("年末员工数", "wiki_report_table", "reports/%s/report.md" % report_id, employees_table),
+    ]
+    if tables.get("average_employees"):
+        refs.append(("平均员工数", "wiki_report_table", "reports/%s/report.md" % report_id, tables["average_employees"]))
+    if regional_sales_table:
+        refs.append(("区域销售/location of company", "wiki_report_table", "reports/%s/report.md" % report_id, regional_sales_table))
+    for index, (metric, source_type, file, table) in enumerate(refs, start=1):
+        lines.append(
+            _table_trace(
+                index,
+                source_type=source_type,
+                file=file,
+                metric=metric,
+                report_id=report_id,
+                task_id=task_id,
+                table=table or {},
+            )
+        )
+    return "\n".join(lines)
+
+
+def build_human_efficiency_evidence_context(message: str, context: Any | None = None) -> str | None:
+    result = _human_efficiency_result(message, context)
+    if not result:
+        return None
+    return (
+        "以下是后端从本地年报表格确定性解析出的人效/人均财务指标底稿。"
+        "回答涉及人均营收、人力成本、人均人力成本、区域人效时，必须逐项保留到唯一的 `## 引用来源`。"
+        "派生指标必须说明分子、分母和对应 PDF/表格来源。\n\n"
+        f"{render_human_efficiency_evidence_markdown(result)}"
+    )
+
+
+def append_human_efficiency_evidence_if_needed(
+    message: str,
+    context: Any | None,
+    reply: str,
+) -> str:
+    if not _is_human_efficiency_query(message):
+        return reply
+    reply = _merge_primary_data_refs_into_citations(reply)
+    evidence = build_human_efficiency_evidence_context(message, context)
+    if not evidence:
+        return reply
+    return _merge_primary_data_refs_into_citations(reply, evidence)
+
+
+def _has_primary_data_evidence_trace(reply: str) -> bool:
+    text = reply or ""
+    return any(marker in text for marker in PRIMARY_DATA_EVIDENCE_MARKERS) and _has_structured_evidence_trace(text)
+
+
+def _source_locator_text(
+    *,
+    task_id: Any,
+    pdf_page: Any,
+    table_index: Any,
+    md_line: Any,
+) -> str:
+    parts = [
+        f"task_id={task_id or '未返回'}",
+        f"pdf_page={pdf_page or '未返回'}",
+        f"table_index={table_index if table_index not in (None, '') else '未返回'}",
+        f"md_line={md_line or '未返回'}",
+    ]
+    links = _table_source_links(task_id, pdf_page, table_index)
+    return ", ".join(parts) + (f"，{links}" if links else "")
+
+
+def _primary_data_source_ref(
+    index: int,
+    *,
+    source_type: str,
+    file: str,
+    metric: str,
+    period: Any,
+    task_id: Any,
+    pdf_page: Any,
+    table_index: Any,
+    md_line: Any,
+) -> str:
+    return (
+        f"[D{index}] source_type={source_type}, file={file or '未返回'}, "
+        f"metric={metric or '未返回'}, period={period or '未返回'}, "
+        f"{_source_locator_text(task_id=task_id, pdf_page=pdf_page, table_index=table_index, md_line=md_line)}"
+    )
+
+
+def _append_unique_source_ref(
+    refs: list[str],
+    seen: set[tuple[Any, Any, Any, str, str]],
+    *,
+    source_type: str,
+    file: str,
+    metric: str,
+    period: Any,
+    task_id: Any,
+    pdf_page: Any,
+    table_index: Any,
+    md_line: Any,
+) -> None:
+    key = (task_id, pdf_page, table_index, str(file or ""), str(metric or ""))
+    if key in seen:
+        return
+    seen.add(key)
+    refs.append(
+        _primary_data_source_ref(
+            len(refs) + 1,
+            source_type=source_type,
+            file=file,
+            metric=metric,
+            period=period,
+            task_id=task_id,
+            pdf_page=pdf_page,
+            table_index=table_index,
+            md_line=md_line,
+        )
+    )
+
+
+def _markdown_heading(line: str) -> tuple[int, str] | None:
+    match = re.match(r"^\s{0,3}(#{1,6})\s+(.+?)\s*$", line or "")
+    if not match:
+        return None
+    title = match.group(2).strip().rstrip("#").strip()
+    return len(match.group(1)), title
+
+
+def _is_reference_line(line: str) -> bool:
+    text = (line or "").strip()
+    return (
+        "source_type=" in text
+        and "task_id=" in text
+        and ("pdf_page=" in text or "pdf_page_number=" in text)
+        and "table_index=" in text
+        and not text.startswith("|")
+    )
+
+
+def _extract_reference_lines(lines: list[str] | str) -> list[str]:
+    source_lines = lines.splitlines() if isinstance(lines, str) else lines
+    return [line.strip() for line in source_lines if _is_reference_line(line)]
+
+
+def _source_field_value(line: str, field: str) -> str:
+    match = re.search(rf"{re.escape(field)}=([^,，\]\)\n]+)", line or "")
+    return match.group(1).strip().strip("。；;") if match else ""
+
+
+def _source_reference_key(line: str) -> tuple[str, str, str, str] | tuple[str]:
+    task_id = _source_field_value(line, "task_id")
+    pdf_page = _source_field_value(line, "pdf_page") or _source_field_value(line, "pdf_page_number")
+    table_index = _source_field_value(line, "table_index")
+    md_line = _source_field_value(line, "md_line") or _source_field_value(line, "markdown_line")
+    if task_id or pdf_page or table_index or md_line:
+        return (task_id, pdf_page, table_index, md_line)
+    return (re.sub(r"\s+", " ", line or "").strip(),)
+
+
+def _reply_has_requested_metric_evidence(message: str, reply: str) -> bool:
+    if not _has_structured_evidence_trace(reply):
+        return False
+    requested_terms = _postgres_requested_metric_terms(message)
+    if not requested_terms:
+        return True
+    normalized_terms = [_normalize_financial_text(term) for term in requested_terms]
+    reference_text = _normalize_financial_text(" ".join(_extract_reference_lines(reply)))
+    return all(term and term in reference_text for term in normalized_terms)
+
+
+def _strip_auto_evidence_sections(markdown: str) -> tuple[str, list[str]]:
+    lines = (markdown or "").splitlines()
+    kept: list[str] = []
+    refs: list[str] = []
+    index = 0
+    while index < len(lines):
+        heading = _markdown_heading(lines[index])
+        if heading and heading[1] in AUTO_EVIDENCE_SECTION_TITLES:
+            level = heading[0]
+            skipped: list[str] = []
+            index += 1
+            while index < len(lines):
+                next_heading = _markdown_heading(lines[index])
+                if next_heading and next_heading[0] <= level:
+                    break
+                skipped.append(lines[index])
+                index += 1
+            refs.extend(_extract_reference_lines(skipped))
+            while kept and not kept[-1].strip():
+                kept.pop()
+            continue
+        kept.append(lines[index])
+        index += 1
+    return "\n".join(kept).strip(), refs
+
+
+def _merge_refs_into_reference_section(markdown: str, refs: list[str]) -> str:
+    body = (markdown or "").strip()
+    existing_keys = {_source_reference_key(line) for line in _extract_reference_lines(body)}
+    unique_refs: list[str] = []
+    seen = set(existing_keys)
+    for ref in refs:
+        if not _is_reference_line(ref):
+            continue
+        key = _source_reference_key(ref)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique_refs.append(ref.strip())
+    if not unique_refs:
+        return body
+
+    lines = body.splitlines() if body else []
+    citation_index: int | None = None
+    citation_level = 2
+    for idx, line in enumerate(lines):
+        heading = _markdown_heading(line)
+        if heading and heading[1] == "引用来源":
+            citation_index = idx
+            citation_level = heading[0]
+            break
+
+    if citation_index is None:
+        prefix = f"{body.rstrip()}\n\n" if body else ""
+        return f"{prefix}## 引用来源\n" + "\n".join(unique_refs)
+
+    insert_at = len(lines)
+    for idx in range(citation_index + 1, len(lines)):
+        heading = _markdown_heading(lines[idx])
+        if heading and heading[0] <= citation_level:
+            insert_at = idx
+            break
+
+    insert_lines: list[str] = []
+    if insert_at > 0 and lines[insert_at - 1].strip():
+        insert_lines.append("")
+    insert_lines.extend(unique_refs)
+    if insert_at < len(lines):
+        insert_lines.append("")
+    return "\n".join(lines[:insert_at] + insert_lines + lines[insert_at:]).strip()
+
+
+def _merge_primary_data_refs_into_citations(reply: str, supplement: str | None = None) -> str:
+    body, refs = _strip_auto_evidence_sections(reply or "")
+    if supplement:
+        _supplement_body, supplement_refs = _strip_auto_evidence_sections(supplement)
+        refs.extend(supplement_refs or _extract_reference_lines(supplement))
+    return _merge_refs_into_reference_section(body, refs)
+
+
+def _render_three_statement_primary_data_supplement(result: dict[str, Any]) -> str | None:
+    rows = result.get("rows") or []
+    if not rows:
+        return None
+    lines = [
+        "## 主要数据溯源补充",
+        "- 后端已从结构化三大表补充本轮主要财务数据的指标级来源；正文如使用这些数值，应以本表的 PDF 页和表格为准。",
+        "",
+        "| 指标 | 期间 | 原始披露值 | 来源 |",
+        "| --- | --- | ---: | --- |",
+    ]
+    refs: list[str] = []
+    seen_refs: set[tuple[Any, Any, Any, str, str]] = set()
+    for row in rows[:PRIMARY_DATA_SUPPLEMENT_MAX_ROWS]:
+        metric = row.get("metric_name") or row.get("metric_key") or "未返回"
+        value = _format_statement_value(row)
+        locator = _source_locator_text(
+            task_id=row.get("task_id"),
+            pdf_page=row.get("pdf_page"),
+            table_index=row.get("table_index"),
+            md_line=row.get("md_line"),
+        )
+        lines.append(
+            f"| {row.get('statement_label') or row.get('statement_type') or '三大表'} / {metric} | "
+            f"{row.get('period') or result.get('report_id') or '未返回'} | {value or '未返回'} | {locator} |"
+        )
+        _append_unique_source_ref(
+            refs,
+            seen_refs,
+            source_type=row.get("source_type") or "wiki_metrics",
+            file=row.get("file") or "metrics/three_statements.json",
+            metric=row.get("statement_label") or metric,
+            period=row.get("report_id") or result.get("report_id"),
+            task_id=row.get("task_id"),
+            pdf_page=row.get("pdf_page"),
+            table_index=row.get("table_index"),
+            md_line=row.get("md_line"),
+        )
+    if refs:
+        lines.extend(["", "## 主要数据引用来源", *refs])
+    return "\n".join(lines)
+
+
+def _first_record_label(record: dict[str, Any]) -> str:
+    if not isinstance(record, dict) or not record:
+        return ""
+    first_value = next(iter(record.values()), "")
+    return str(first_value or "").strip()
+
+
+def _record_values_preview(record: dict[str, Any], *, max_values: int = 4) -> str:
+    values = [str(value).strip() for value in list(record.values())[1:] if str(value).strip()]
+    if not values:
+        return "未返回"
+    return " / ".join(values[:max_values])
+
+
+def _render_statement_table_primary_data_supplement(result: dict[str, Any]) -> str | None:
+    tables = result.get("tables") or []
+    if not tables:
+        return None
+    lines = [
+        "## 主要数据溯源补充",
+        "- 后端已从年报主表补充本轮主要数据来源；主表口径优先于附注跳转或全文片段。",
+        "",
+        "| 指标/行 | 数值预览 | 来源 |",
+        "| --- | --- | --- |",
+    ]
+    refs: list[str] = []
+    seen_refs: set[tuple[Any, Any, Any, str, str]] = set()
+    remaining = PRIMARY_DATA_SUPPLEMENT_MAX_ROWS
+    for table in tables:
+        records = [record for record in (table.get("records") or []) if isinstance(record, dict)]
+        if not records:
+            records = [{}]
+        for record in records:
+            if remaining <= 0:
+                break
+            metric = _first_record_label(record) or table.get("metric") or "主表数据"
+            locator = _source_locator_text(
+                task_id=table.get("task_id"),
+                pdf_page=table.get("pdf_page"),
+                table_index=table.get("table_index"),
+                md_line=table.get("md_line"),
+            )
+            lines.append(f"| {metric} | {_record_values_preview(record)} {table.get('unit') or ''} | {locator} |")
+            remaining -= 1
+        _append_unique_source_ref(
+            refs,
+            seen_refs,
+            source_type=table.get("source_type") or "wiki_metrics",
+            file=table.get("file") or "metrics/three_statements.json",
+            metric=table.get("metric") or "主表数据",
+            period=table.get("report_id") or result.get("report_id"),
+            task_id=table.get("task_id"),
+            pdf_page=table.get("pdf_page"),
+            table_index=table.get("table_index"),
+            md_line=table.get("md_line"),
+        )
+        if remaining <= 0:
+            break
+    if refs:
+        lines.extend(["", "## 主要数据引用来源", *refs])
+    return "\n".join(lines)
+
+
+def _render_note_detail_primary_data_supplement(result: dict[str, Any]) -> str | None:
+    tables = result.get("tables") or []
+    if not tables:
+        return None
+    lines = [
+        "## 主要数据溯源补充",
+        "- 后端已从附注结构化表补充本轮主要明细/构成数据来源；表内所有金额和行项目以对应可打开表格为准。",
+        "",
+        "| 明细表 | 口径 | 来源 |",
+        "| --- | --- | --- |",
+    ]
+    refs: list[str] = []
+    seen_refs: set[tuple[Any, Any, Any, str, str]] = set()
+    for table in tables[:PRIMARY_DATA_SUPPLEMENT_MAX_ROWS]:
+        metric = table.get("metric") or result.get("metric") or "附注明细"
+        records = [record for record in (table.get("records") or []) if isinstance(record, dict)]
+        row_count = len(records or table.get("rows") or [])
+        preview_rows: list[str] = []
+        for record in records[:3]:
+            label = _first_record_label(record)
+            values = _record_values_preview(record, max_values=3)
+            if label:
+                preview_rows.append(f"{label}: {values}")
+        preview = "；".join(preview_rows) if preview_rows else "可打开表格查看完整行"
+        locator = _source_locator_text(
+            task_id=table.get("task_id"),
+            pdf_page=table.get("pdf_page"),
+            table_index=table.get("table_index"),
+            md_line=table.get("md_line"),
+        )
+        lines.append(
+            f"| {metric} | 单位={table.get('unit') or '未返回'}；解析行数={row_count or '未返回'}；明细预览={preview} | {locator} |"
+        )
+        _append_unique_source_ref(
+            refs,
+            seen_refs,
+            source_type=table.get("source_type") or "wiki_document_links",
+            file=table.get("file") or "semantic/document_links.json",
+            metric=metric,
+            period=table.get("report_id") or result.get("report_id"),
+            task_id=table.get("task_id"),
+            pdf_page=table.get("pdf_page"),
+            table_index=table.get("table_index"),
+            md_line=table.get("md_line"),
+        )
+    if refs:
+        lines.extend(["", "## 主要数据引用来源", *refs])
+    return "\n".join(lines)
+
+
+def _render_human_capital_primary_data_supplement(result: dict[str, Any]) -> str | None:
+    sections = result.get("sections") or {}
+    source_locator = _source_locator_text(
+        task_id=result.get("task_id"),
+        pdf_page=result.get("pdf_page"),
+        table_index=result.get("table_index"),
+        md_line=result.get("md_line"),
+    )
+    lines = [
+        "## 主要数据溯源补充",
+        "- 后端已从年报员工情况表补充本轮人员/人才结构数据来源；员工数、专业构成和学历构成均来自同一张员工情况表。",
+        "",
+        "| 指标 | 数值 | 来源 |",
+        "| --- | ---: | --- |",
+    ]
+    count = 0
+    for rows in (sections.get("scale") or [], sections.get("profession") or [], sections.get("education") or []):
+        for label, value in rows:
+            if count >= PRIMARY_DATA_SUPPLEMENT_MAX_ROWS:
+                break
+            lines.append(f"| {label} | {value} | {source_locator} |")
+            count += 1
+        if count >= PRIMARY_DATA_SUPPLEMENT_MAX_ROWS:
+            break
+    if count == 0:
+        return None
+    lines.extend(
+        [
+            "",
+            "## 主要数据引用来源",
+            _primary_data_source_ref(
+                1,
+                source_type="wiki_report_table",
+                file=f"reports/{result.get('report_id')}/report.md",
+                metric="员工情况/人才结构",
+                period=result.get("report_id"),
+                task_id=result.get("task_id"),
+                pdf_page=result.get("pdf_page"),
+                table_index=result.get("table_index"),
+                md_line=result.get("md_line"),
+            ),
+        ]
+    )
+    return "\n".join(lines)
+
+
+def _render_wiki_fulltext_primary_data_supplement(result: dict[str, Any]) -> str | None:
+    rows = result.get("rows") or []
+    if not rows:
+        return None
+    lines = [
+        "## 主要数据溯源补充",
+        "- 结构化指标未完全命中时，后端已从完整年报 Markdown / document_full.json 补充原文证据片段；正文主要数值应回看对应 PDF 页或文本块。",
+        "",
+        "| 证据片段 | 原文预览 | 来源 |",
+        "| --- | --- | --- |",
+    ]
+    refs: list[str] = []
+    seen_refs: set[tuple[Any, Any, Any, str, str]] = set()
+    for index, row in enumerate(rows[:PRIMARY_DATA_SUPPLEMENT_MAX_ROWS], start=1):
+        snippet = re.sub(r"\s+", " ", str(row.get("snippet") or "")).strip()
+        if len(snippet) > 180:
+            snippet = f"{snippet[:180].rstrip()}..."
+        locator = _source_locator_text(
+            task_id=row.get("task_id"),
+            pdf_page=row.get("pdf_page"),
+            table_index=row.get("table_index"),
+            md_line=row.get("md_line"),
+        )
+        lines.append(f"| F{index} / {row.get('source_type') or '全文证据'} | {snippet or '未返回'} | {locator} |")
+        _append_unique_source_ref(
+            refs,
+            seen_refs,
+            source_type=row.get("source_type") or "wiki_report_fulltext",
+            file=row.get("file") or "reports/2025-annual/report.md",
+            metric=",".join(result.get("terms") or []) or "全文检索",
+            period=result.get("report_id"),
+            task_id=row.get("task_id"),
+            pdf_page=row.get("pdf_page"),
+            table_index=row.get("table_index"),
+            md_line=row.get("md_line"),
+        )
+    if refs:
+        lines.extend(["", "## 主要数据引用来源", *refs])
+    return "\n".join(lines)
+
+
+def _render_postgres_primary_data_supplement(result: dict[str, Any]) -> str | None:
+    rows = result.get("rows") or []
+    if not rows:
+        return None
+    lines = [
+        "## 主要数据溯源补充",
+        "- Wiki 结构化证据未完全命中时，后端已从 PostgreSQL `pdf2md` 只读结果补充主要数据来源；若后续定位到 Wiki 表格，默认以 Wiki 为主。",
+        "",
+        "| 指标 | 期间 | 原始值/值 | 来源 |",
+        "| --- | --- | ---: | --- |",
+    ]
+    refs: list[str] = []
+    seen_refs: set[tuple[Any, Any, Any, str, str]] = set()
+    for row in rows[:PRIMARY_DATA_SUPPLEMENT_MAX_ROWS]:
+        pdf_page = _postgres_row_pdf_page(row)
+        table_index = _postgres_row_table_index(row)
+        md_line = _postgres_row_md_line(row)
+        locator = _source_locator_text(
+            task_id=row.get("task_id"),
+            pdf_page=pdf_page,
+            table_index=table_index,
+            md_line=md_line,
+        )
+        lines.append(
+            f"| {_postgres_row_metric_name(row)} | {row.get('period_key') or row.get('report_period') or row.get('report_year') or '未返回'} | "
+            f"{_postgres_row_value(row) or '未返回'} {_postgres_row_unit(row) or ''} | {locator} |"
+        )
+        _append_unique_source_ref(
+            refs,
+            seen_refs,
+            source_type="postgresql",
+            file=row.get("source_table") or "pdf2md",
+            metric=_postgres_row_metric_name(row),
+            period=row.get("period_key") or row.get("report_period") or row.get("report_year"),
+            task_id=row.get("task_id"),
+            pdf_page=pdf_page,
+            table_index=table_index,
+            md_line=md_line,
+        )
+    if refs:
+        lines.extend(["", "## 主要数据引用来源", *refs])
+    return "\n".join(lines)
+
+
+def build_primary_data_evidence_supplement(message: str, context: Any | None = None) -> str | None:
+    human_efficiency = _human_efficiency_result(message, context)
+    if human_efficiency:
+        return render_human_efficiency_evidence_markdown(human_efficiency)
+
+    human_capital = _human_capital_result(message, context)
+    if human_capital:
+        return _render_human_capital_primary_data_supplement(human_capital)
+
+    statement_result = _three_statement_core_result(message, context)
+    statement_supplement = _render_three_statement_primary_data_supplement(statement_result or {})
+    if statement_supplement:
+        return statement_supplement
+
+    detailed_statement_result, _renderer = _statement_metric_result(message, context)
+    statement_table_supplement = _render_statement_table_primary_data_supplement(detailed_statement_result or {})
+    if statement_table_supplement:
+        return statement_table_supplement
+
+    note_result, _note_renderer = _note_detail_result(message, context, limit=8)
+    note_supplement = _render_note_detail_primary_data_supplement(note_result or {})
+    if note_supplement:
+        return note_supplement
+
+    fulltext = _wiki_fulltext_fallback_result(message, context)
+    fulltext_supplement = _render_wiki_fulltext_primary_data_supplement(fulltext or {})
+    if fulltext_supplement:
+        return fulltext_supplement
+
+    postgres = _postgres_fallback_result(message, context)
+    postgres_supplement = _render_postgres_primary_data_supplement(postgres or {})
+    if postgres_supplement:
+        return postgres_supplement
+    return None
+
+
+def append_primary_data_evidence_if_needed(
+    message: str,
+    context: Any | None,
+    reply: str,
+) -> str:
+    if _is_runtime_status_reply(reply):
+        return reply
+    reply = _merge_primary_data_refs_into_citations(reply)
+    if _reply_has_requested_metric_evidence(message, reply):
+        return reply
+    supplement = build_primary_data_evidence_supplement(message, context)
+    if not supplement:
+        return reply
+    return _merge_primary_data_refs_into_citations(reply, supplement)
+
+
 def _load_financial_query_api() -> Any | None:
     script_path = str(FINANCIAL_QUERY_API_DIR)
     if script_path not in sys.path:
@@ -3924,7 +5688,8 @@ def build_postgres_fallback_context(message: str, context: Any | None = None) ->
 
 def _needs_financial_evidence_contract(message: str, context: Any | None = None) -> bool:
     return (
-        _is_statement_query(message)
+        _is_human_efficiency_query(message)
+        or _is_statement_query(message)
         or _should_inject_note_detail_context(message)
         or _question_needs_three_statement_context(message, context)
         or _should_consider_wiki_fulltext_fallback(message, context)
@@ -3934,12 +5699,18 @@ def _needs_financial_evidence_contract(message: str, context: Any | None = None)
 
 def _has_structured_evidence_trace(reply: str) -> bool:
     text = reply or ""
-    return (
-        "source_type=" in text
-        and "task_id=" in text
-        and ("pdf_page=" in text or "pdf_page_number=" in text)
-        and "table_index=" in text
-    )
+    if "source_type=" not in text:
+        return False
+    for line in text.splitlines():
+        if "source_type=" not in line or "task_id=" not in line:
+            continue
+        if not re.search(r"\btask_id=[0-9a-fA-F-]{32,36}\b", line):
+            continue
+        has_page = re.search(r"\bpdf_page(?:_number)?=[0-9]+", line)
+        has_table = re.search(r"\btable_index=[0-9]+", line)
+        if has_page or has_table:
+            return True
+    return False
 
 
 def _is_runtime_status_reply(reply: str) -> bool:
@@ -3947,127 +5718,29 @@ def _is_runtime_status_reply(reply: str) -> bool:
     return any(text.startswith(prefix) for prefix in RUNTIME_STATUS_PREFIXES)
 
 
-def _markdown_heading(line: str) -> tuple[int, str] | None:
-    match = re.match(r"^\s{0,3}(#{1,6})\s+(.+?)\s*$", line or "")
-    if not match:
-        return None
-    title = match.group(2).strip().rstrip("#").strip()
-    return len(match.group(1)), title
-
-
-def _is_reference_line(line: str) -> bool:
-    text = (line or "").strip()
-    return (
-        "source_type=" in text
-        and "task_id=" in text
-        and ("pdf_page=" in text or "pdf_page_number=" in text)
-        and "table_index=" in text
-        and not text.startswith("|")
-    )
-
-
-def _extract_reference_lines(lines: list[str] | str) -> list[str]:
-    source_lines = lines.splitlines() if isinstance(lines, str) else lines
-    return [line.strip() for line in source_lines if _is_reference_line(line)]
-
-
-def _source_field_value(line: str, field: str) -> str:
-    match = re.search(rf"{re.escape(field)}=([^,，\]\)\n]+)", line or "")
-    return match.group(1).strip().strip("。；;") if match else ""
-
-
-def _source_reference_key(line: str) -> tuple[str, str, str, str] | tuple[str]:
-    task_id = _source_field_value(line, "task_id")
-    pdf_page = _source_field_value(line, "pdf_page") or _source_field_value(line, "pdf_page_number")
-    table_index = _source_field_value(line, "table_index")
-    md_line = _source_field_value(line, "md_line") or _source_field_value(line, "markdown_line")
-    if task_id or pdf_page or table_index or md_line:
-        return (task_id, pdf_page, table_index, md_line)
-    return (re.sub(r"\s+", " ", line or "").strip(),)
-
-
-def _strip_auto_evidence_sections(markdown: str) -> tuple[str, list[str]]:
-    lines = (markdown or "").splitlines()
-    kept: list[str] = []
-    refs: list[str] = []
-    index = 0
-    while index < len(lines):
-        heading = _markdown_heading(lines[index])
-        if heading and heading[1] in AUTO_EVIDENCE_SECTION_TITLES:
-            level = heading[0]
-            skipped: list[str] = []
-            index += 1
-            while index < len(lines):
-                next_heading = _markdown_heading(lines[index])
-                if next_heading and next_heading[0] <= level:
-                    break
-                skipped.append(lines[index])
-                index += 1
-            refs.extend(_extract_reference_lines(skipped))
-            while kept and not kept[-1].strip():
-                kept.pop()
-            continue
-        kept.append(lines[index])
-        index += 1
-    return "\n".join(kept).strip(), refs
-
-
-def _merge_refs_into_reference_section(markdown: str, refs: list[str]) -> str:
-    body = (markdown or "").strip()
-    existing_keys = {_source_reference_key(line) for line in _extract_reference_lines(body)}
-    unique_refs: list[str] = []
-    seen = set(existing_keys)
-    for ref in refs:
-        if not _is_reference_line(ref):
-            continue
-        key = _source_reference_key(ref)
-        if key in seen:
-            continue
-        seen.add(key)
-        unique_refs.append(ref.strip())
-    if not unique_refs:
-        return body
-
-    lines = body.splitlines() if body else []
-    citation_index: int | None = None
-    citation_level = 2
-    for idx, line in enumerate(lines):
-        heading = _markdown_heading(line)
-        if heading and heading[1] == "引用来源":
-            citation_index = idx
-            citation_level = heading[0]
-            break
-
-    if citation_index is None:
-        prefix = f"{body.rstrip()}\n\n" if body else ""
-        return f"{prefix}## 引用来源\n" + "\n".join(unique_refs)
-
-    insert_at = len(lines)
-    for idx in range(citation_index + 1, len(lines)):
-        heading = _markdown_heading(lines[idx])
-        if heading and heading[0] <= citation_level:
-            insert_at = idx
-            break
-
-    insert_lines: list[str] = []
-    if insert_at > 0 and lines[insert_at - 1].strip():
-        insert_lines.append("")
-    insert_lines.extend(unique_refs)
-    if insert_at < len(lines):
-        insert_lines.append("")
-    return "\n".join(lines[:insert_at] + insert_lines + lines[insert_at:]).strip()
-
-
-def normalize_auto_evidence_sections(reply: str) -> str:
-    body, refs = _strip_auto_evidence_sections(reply or "")
-    return _merge_refs_into_reference_section(body, refs)
-
-
 def build_financial_evidence_fallback_reply(message: str, context: Any | None = None) -> str | None:
     """Return deterministic evidence when a model skips required citations."""
+    primary_data_supplement = build_primary_data_evidence_supplement(message, context)
+    if primary_data_supplement:
+        return _merge_primary_data_refs_into_citations(
+            "## 证据校验\n"
+            "- 模型本轮输出缺少主要数据级溯源，后端已补充主要指标、PDF 页、表格/文本块和来源链接。\n"
+            "- 需要解释或评价时，应基于 `## 引用来源` 继续组织语言。",
+            primary_data_supplement,
+        )
+
+    human_efficiency_context = build_human_efficiency_evidence_context(message, context)
+    if human_efficiency_context:
+        return (
+            "## 证据校验\n"
+            "- 模型本轮输出缺少指标级财务溯源，后端已补充人效/人均指标底稿。\n"
+            "- 以下返回后端确定性解析出的指标、公式、PDF 页和表格入口；需要解释或评价时，应基于这些来源继续分析。\n\n"
+            f"{human_efficiency_context}"
+        )
+
     three_statement_context = build_three_statement_core_context(message, context)
     if three_statement_context:
-        return normalize_auto_evidence_sections(
+        return (
             "## 证据校验\n"
             "- 模型本轮输出缺少可解析的本地 Wiki 三大表证据引用，后端已阻断该事实答案。\n"
             "- 以下返回后端确定性解析出的三大表核心底稿；需要润色或解释时，应基于这些来源继续组织语言。\n\n"
@@ -4082,7 +5755,7 @@ def build_financial_evidence_fallback_reply(message: str, context: Any | None = 
             except Exception:
                 body = None
             if body:
-                return normalize_auto_evidence_sections(
+                return (
                     "## 证据校验\n"
                     "- 模型本轮输出缺少可解析的本地 Wiki 证据引用，后端已阻断该事实答案。\n"
                     "- 以下返回后端确定性解析出的主表证据；需要解释或评价时，应基于这些来源继续分析。\n\n"
@@ -4097,7 +5770,7 @@ def build_financial_evidence_fallback_reply(message: str, context: Any | None = 
             except Exception:
                 body = None
             if body:
-                return normalize_auto_evidence_sections(
+                return (
                     "## 证据校验\n"
                     "- 模型本轮输出缺少可解析的本地 Wiki 证据引用，后端已阻断该事实答案。\n"
                     "- 以下返回后端确定性解析出的附注证据；需要解释或评价时，应基于这些来源继续分析。\n\n"
@@ -4105,7 +5778,7 @@ def build_financial_evidence_fallback_reply(message: str, context: Any | None = 
                 )
     wiki_fulltext_context = build_wiki_fulltext_fallback_context(message, context)
     if wiki_fulltext_context:
-        return normalize_auto_evidence_sections(
+        return (
             "## 证据校验\n"
             "- 模型本轮输出缺少可解析的结构化 Wiki 证据引用；后端已改用完整年报 Markdown 和完整 document_full.json 兜底检索。\n"
             "- 以下返回后端确定性检索出的原文证据；需要解释或评价时，应基于这些来源继续分析。\n\n"
@@ -4113,7 +5786,7 @@ def build_financial_evidence_fallback_reply(message: str, context: Any | None = 
         )
     postgres_context = build_postgres_fallback_context(message, context)
     if postgres_context:
-        return normalize_auto_evidence_sections(
+        return (
             "## 证据校验\n"
             "- 模型本轮输出缺少可解析的本地 Wiki 证据引用，且 Wiki 确定性解析未返回足够证据。\n"
             "- 以下返回后端只读查询 PostgreSQL `pdf2md` 得到的补充证据；需要解释或评价时，应基于这些来源继续分析。\n\n"
@@ -4132,8 +5805,8 @@ def enforce_financial_evidence_contract(
         return reply
     if _is_runtime_status_reply(reply):
         return reply
-    reply = normalize_auto_evidence_sections(reply)
-    if _has_structured_evidence_trace(reply):
+    reply = append_primary_data_evidence_if_needed(message, context, reply)
+    if _has_primary_data_evidence_trace(reply) or _has_structured_evidence_trace(reply):
         return reply
     fallback = build_financial_evidence_fallback_reply(message, context)
     return fallback or reply
@@ -4236,34 +5909,59 @@ def build_session_contextual_input(
         blocks.append(default_context)
     if local_memory_context:
         blocks.append(local_memory_context)
-    company_scope_context = build_company_wiki_scope_context(message, context)
-    if company_scope_context:
-        blocks.append(company_scope_context)
-    human_capital_context = build_human_capital_context(message, context)
+    resolved_company_dirs = _resolve_company_dirs(message, context)
+    company_context_items: list[tuple[str, Any | None, Path]] = []
+    if len(resolved_company_dirs) > 1:
+        blocks.append(
+            "本轮问题命中多家公司；必须分别使用每家公司自己的 Wiki 工作集和 task_id 做证据回溯。"
+            "不得只读取第一家公司，也不得把一家公司的 PDF/source/table 链接套用到另一家公司。"
+        )
+        for company_dir in resolved_company_dirs:
+            company_context_items.append((_message_for_company(message, company_dir), _context_for_company_dir(company_dir), company_dir))
+    else:
+        company_context_items.append((message, context, resolved_company_dirs[0] if resolved_company_dirs else Path()))
+
     has_deterministic_evidence_context = False
+    human_capital_context = None
+    for scoped_message, scoped_context, _company_dir in company_context_items:
+        company_scope_context = build_company_wiki_scope_context(scoped_message, scoped_context)
+        if company_scope_context and company_scope_context not in blocks:
+            blocks.append(company_scope_context)
+        human_efficiency_context = build_human_efficiency_evidence_context(scoped_message, scoped_context)
+        if human_efficiency_context and human_efficiency_context not in blocks:
+            blocks.append(human_efficiency_context)
+            has_deterministic_evidence_context = True
+        current_human_capital_context = build_human_capital_context(scoped_message, scoped_context)
+        if current_human_capital_context and current_human_capital_context not in blocks:
+            blocks.append(current_human_capital_context)
+            has_deterministic_evidence_context = True
+            human_capital_context = current_human_capital_context
+    if len(company_context_items) == 1:
+        scoped_message, scoped_context, _company_dir = company_context_items[0]
+    else:
+        scoped_message, scoped_context = message, context
     if human_capital_context:
-        blocks.append(human_capital_context)
         has_deterministic_evidence_context = True
     else:
-        three_statement_core_context = build_three_statement_core_context(message, context)
+        three_statement_core_context = build_three_statement_core_context(scoped_message, scoped_context)
         if three_statement_core_context:
             blocks.append(three_statement_core_context)
             has_deterministic_evidence_context = True
-        statement_context = build_statement_metric_context(message, context)
+        statement_context = build_statement_metric_context(scoped_message, scoped_context)
         if statement_context and statement_context not in blocks:
             blocks.append(statement_context)
             has_deterministic_evidence_context = True
-        note_detail_context = build_note_detail_context(message, context)
+        note_detail_context = build_note_detail_context(scoped_message, scoped_context)
         if note_detail_context:
             blocks.append(note_detail_context)
             has_deterministic_evidence_context = True
     if not has_deterministic_evidence_context:
-        wiki_fulltext_context = build_wiki_fulltext_fallback_context(message, context)
+        wiki_fulltext_context = build_wiki_fulltext_fallback_context(scoped_message, scoped_context)
         if wiki_fulltext_context:
             blocks.append(wiki_fulltext_context)
             has_deterministic_evidence_context = True
     if not has_deterministic_evidence_context:
-        postgres_context = build_postgres_fallback_context(message, context)
+        postgres_context = build_postgres_fallback_context(scoped_message, scoped_context)
         if postgres_context:
             blocks.append(postgres_context)
     blocks.append(CHAT_OUTPUT_CONTRACT)
@@ -4280,6 +5978,8 @@ def build_hermes_run_input(
     allow_initialize: bool = False,
     attachments: Any | None = None,
     local_memory_context: str | None = None,
+    image_analysis_context: str | None = None,
+    use_hermes_image_fallback: bool = True,
 ) -> str | list[dict[str, Any]]:
     contextual_text = build_session_contextual_input(
         message,
@@ -4303,10 +6003,12 @@ def build_hermes_run_input(
     text_blocks = [contextual_text]
     if document_context:
         text_blocks.append(document_context)
+    if image_analysis_context:
+        text_blocks.append(image_analysis_context)
     if image_path_hints:
         text_blocks.append(image_path_hints)
     text = "\n\n".join(block for block in text_blocks if block)
-    if not image_attachments:
+    if not image_attachments or not use_hermes_image_fallback:
         return text
 
     parts: list[dict[str, Any]] = [{"type": "text", "text": text}]
@@ -4324,6 +6026,12 @@ def hermes_timeout() -> httpx.Timeout:
         connect=10.0,
         read=READ_TIMEOUT_SECONDS,
     )
+
+
+def stream_idle_timeout(profile: HermesProfile) -> int:
+    if profile == "finsight_assistant":
+        return ASSISTANT_STREAM_IDLE_TIMEOUT_SECONDS
+    return SPECIALIST_STREAM_IDLE_TIMEOUT_SECONDS
 
 
 async def collect_chat_reply(
@@ -4352,7 +6060,7 @@ async def collect_chat_reply(
             return duplicate_reply
 
     if catalog_reply:
-        await save_message(async_session, "user", user_display_message, session_id)
+        await save_message(async_session, "user", user_display_message, session_id, attachments=all_attachments)
         await save_message(async_session, "assistant", catalog_reply, session_id)
         await refresh_session_memory(async_session, profile, session_id)
         _remember_completed_run(profile, session_id, message_hash, catalog_reply)
@@ -4366,7 +6074,13 @@ async def collect_chat_reply(
 
     history = await load_history(async_session, session_id, limit=history_limit)
     local_memory_context = await ensure_local_memory_context(async_session, profile, session_id)
-    await save_message(async_session, "user", user_display_message, session_id)
+    await wait_for_pdf_attachment_parses(all_attachments)
+    all_attachments = _attachments_with_fresh_metadata(all_attachments)
+    await save_message(async_session, "user", user_display_message, session_id, attachments=all_attachments)
+    image_analysis_context, image_model_succeeded = await analyze_images_with_primary_model(
+        completed_guard_input or message,
+        all_attachments,
+    )
 
     run_id = await create_run(
         build_hermes_run_input(
@@ -4377,6 +6091,8 @@ async def collect_chat_reply(
             allow_initialize=not history,
             attachments=all_attachments,
             local_memory_context=local_memory_context,
+            image_analysis_context=image_analysis_context,
+            use_hermes_image_fallback=not image_model_succeeded,
         ),
         history,
         profile=profile,
@@ -4409,11 +6125,12 @@ async def collect_chat_reply(
 
 async def _collect_stream_run(
     state: ActiveRunState,
-    done_payload_factory: Callable[[], Awaitable[dict]] | None,
+    done_payload_factory: Callable[[str], Awaitable[dict]] | None,
 ) -> None:
     full_reply = ""
     failed = False
     loop_detected = False
+    idle_timed_out = False
     try:
         await _append_progress_event(
             state,
@@ -4426,7 +6143,18 @@ async def _collect_stream_run(
             ),
         )
         async with asyncio.timeout(STREAM_TIMEOUT_SECONDS):
-            async for ev in stream_run(state.run_id, profile=state.profile, timeout=hermes_timeout()):
+            event_stream = stream_run(state.run_id, profile=state.profile, timeout=hermes_timeout()).__aiter__()
+            while True:
+                try:
+                    ev = await asyncio.wait_for(
+                        event_stream.__anext__(),
+                        timeout=stream_idle_timeout(state.profile),
+                    )
+                except StopAsyncIteration:
+                    break
+                except asyncio.TimeoutError:
+                    idle_timed_out = True
+                    raise
                 if ev.type == "delta":
                     full_reply += ev.text
                     state.tool_events_since_delta = 0
@@ -4661,21 +6389,28 @@ async def _collect_stream_run(
                     )
                     break
     except asyncio.TimeoutError:
-        await stop_run(state.run_id, profile=state.profile)
-        timeout_delta = f"\n\n{TIMEOUT_MESSAGE}" if full_reply else TIMEOUT_MESSAGE
+        try:
+            await stop_run(state.run_id, profile=state.profile)
+        except Exception:
+            pass
+        timeout_message = IDLE_TIMEOUT_MESSAGE if idle_timed_out else TIMEOUT_MESSAGE
+        timeout_delta = f"\n\n{timeout_message}" if full_reply else timeout_message
         full_reply = f"{full_reply}{timeout_delta}" if full_reply else timeout_delta
         await _append_progress_event(
             state,
             _progress_payload(
                 status="error",
                 title="任务超时",
-                detail=TIMEOUT_MESSAGE,
+                detail=timeout_message,
                 source="runtime",
             ),
         )
         await _append_state_event(state, "delta", {"content": timeout_delta})
     except httpx.TimeoutException:
-        await stop_run(state.run_id, profile=state.profile)
+        try:
+            await stop_run(state.run_id, profile=state.profile)
+        except Exception:
+            pass
         timeout_delta = f"\n\n{TIMEOUT_MESSAGE}" if full_reply else TIMEOUT_MESSAGE
         full_reply = f"{full_reply}{timeout_delta}" if full_reply else timeout_delta
         await _append_progress_event(
@@ -4719,15 +6454,17 @@ async def _collect_stream_run(
                 await _append_state_event(state, "delta", {"content": STOPPED_MESSAGE})
 
             if full_reply:
-                history_reply = _sanitize_assistant_history_reply(full_reply) if failed else full_reply
-                reply = normalize_evidence_trace_for_display(history_reply)
-                reply = enforce_financial_evidence_contract(
-                    state.original_message or "",
-                    state.context,
-                    reply,
-                )
-                reply = normalize_evidence_trace_for_display(reply)
-                citation_addition = reply[len(history_reply):]
+                if failed or _is_loop_polluted_assistant_message(full_reply):
+                    reply = _failed_run_reply_for_history(full_reply)
+                else:
+                    reply = normalize_evidence_trace_for_display(full_reply)
+                    reply = enforce_financial_evidence_contract(
+                        state.original_message or "",
+                        state.context,
+                        reply,
+                    )
+                    reply = normalize_evidence_trace_for_display(reply)
+
                 if reply != full_reply and not failed:
                     full_reply = reply
                     await _append_state_event(state, "replace", {"content": reply})
@@ -4736,9 +6473,11 @@ async def _collect_stream_run(
 
             if not failed:
                 try:
-                    done_payload = await done_payload_factory() if done_payload_factory else {"new_achievements": []}
+                    done_payload = await done_payload_factory(full_reply) if done_payload_factory else {"new_achievements": []}
                 except Exception as exc:
                     done_payload = {"new_achievements": [], "warning": str(exc)}
+                if full_reply:
+                    done_payload = {**done_payload, "content": full_reply}
                 await _append_progress_event(
                     state,
                     _progress_payload(
@@ -4765,7 +6504,7 @@ async def stream_chat_reply(
     display_message: str | None = None,
     attachments: Any | None = None,
     history_limit: int = HISTORY_LIMIT,
-    done_payload_factory: Callable[[], Awaitable[dict]] | None = None,
+    done_payload_factory: Callable[[str], Awaitable[dict]] | None = None,
 ) -> AsyncGenerator[dict, None]:
     all_attachments = _attachment_dicts(attachments)
     message_hash = _dedupe_hash_with_attachments(message, context, all_attachments)
@@ -4790,16 +6529,28 @@ async def stream_chat_reply(
         duplicate_reply = _recent_duplicate_reply(profile, session_id, message_hash)
         if duplicate_reply:
             yield {"event": "delta", "data": json.dumps({"content": duplicate_reply}, ensure_ascii=False)}
-            yield {"event": "done", "data": json.dumps({"new_achievements": [], "deduped": True}, ensure_ascii=False)}
+            yield {
+                "event": "done",
+                "data": json.dumps(
+                    {"new_achievements": [], "deduped": True, "content": duplicate_reply},
+                    ensure_ascii=False,
+                ),
+            }
             return
 
     if catalog_reply:
-        await save_message(async_session, "user", user_display_message, session_id)
+        await save_message(async_session, "user", user_display_message, session_id, attachments=all_attachments)
         await save_message(async_session, "assistant", catalog_reply, session_id)
         await refresh_session_memory(async_session, profile, session_id)
         _remember_completed_run(profile, session_id, message_hash, catalog_reply)
         yield {"event": "delta", "data": json.dumps({"content": catalog_reply}, ensure_ascii=False)}
-        yield {"event": "done", "data": json.dumps({"new_achievements": [], "catalog": True}, ensure_ascii=False)}
+        yield {
+            "event": "done",
+            "data": json.dumps(
+                {"new_achievements": [], "catalog": True, "content": catalog_reply},
+                ensure_ascii=False,
+            ),
+        }
         return
 
     completed_guard_input: str | None = None
@@ -4812,7 +6563,26 @@ async def stream_chat_reply(
 
     history = await load_history(async_session, session_id, limit=history_limit)
     local_memory_context = await ensure_local_memory_context(async_session, profile, session_id)
-    await save_message(async_session, "user", user_display_message, session_id)
+    if _pdf_attachment_parse_dirs(all_attachments):
+        yield {
+            "event": "progress",
+            "data": json.dumps(
+                _progress_payload(
+                    status="running",
+                    title="正在等待 PDF 解析",
+                    detail="聊天附件只走 MinerU 直连解析，不进入财报解析前端队列；正在等待独立解析产物写入本地后再启动智能体。",
+                    source="runtime",
+                ),
+                ensure_ascii=False,
+            ),
+        }
+        await wait_for_pdf_attachment_parses(all_attachments)
+        all_attachments = _attachments_with_fresh_metadata(all_attachments)
+    await save_message(async_session, "user", user_display_message, session_id, attachments=all_attachments)
+    image_analysis_context, image_model_succeeded = await analyze_images_with_primary_model(
+        completed_guard_input or message,
+        all_attachments,
+    )
 
     run_id = await create_run(
         build_hermes_run_input(
@@ -4823,6 +6593,8 @@ async def stream_chat_reply(
             allow_initialize=not history,
             attachments=all_attachments,
             local_memory_context=local_memory_context,
+            image_analysis_context=image_analysis_context,
+            use_hermes_image_fallback=not image_model_succeeded,
         ),
         history,
         profile=profile,
@@ -4833,11 +6605,11 @@ async def stream_chat_reply(
     state.original_message = message
     state.context = context
     ACTIVE_RUNS[_active_key(profile, session_id)] = state
-    await _append_state_event(state, "run", {"run_id": run_id})
-    async def guarded_done_payload() -> dict:
+    await _append_state_event(state, "run", {"run_id": run_id, "session_id": session_id})
+    async def guarded_done_payload(reply: str) -> dict:
         if completed_guard_active:
             return {"new_achievements": [], "stage": "already_completed_llm_reply", "deduped": True}
-        return await done_payload_factory() if done_payload_factory else {"new_achievements": []}
+        return await done_payload_factory(reply) if done_payload_factory else {"new_achievements": []}
 
     state.task = asyncio.create_task(_collect_stream_run(state, guarded_done_payload))
 

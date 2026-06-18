@@ -2,7 +2,7 @@
 认证与权限管理路由
 提供用户登录、注册、权限验证等API
 """
-from datetime import timedelta
+from datetime import datetime, timedelta
 import os
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Request
@@ -13,16 +13,24 @@ from database import get_session
 from services.auth_service import (
     User, AuditLog, ReportReview,
     AuthService, PermissionChecker, AuditLogger, ReportSignature,
-    LoginRequest, LoginResponse, UserCreate, UserUpdate, ReportReviewCreate,
+    LoginRequest, LoginResponse, UserCreate, UserUpdate, UserBatchUpdate, ReportReviewCreate,
     UserRole,
 )
+from services.usage_service import (
+    AGENT_QUESTION_EVENT,
+    PARSE_EVENT,
+    UsageEvent,
+    UserArtifact,
+    WorkspaceProject,
+    usage_response_payload,
+)
 
-router = APIRouter(prefix="/auth", tags=["authentication"])
+router = APIRouter(tags=["authentication"])
 security = HTTPBearer()
 
 
 def _demo_mode_enabled() -> bool:
-    return os.getenv("FINSIGHT_DEMO_MODE", "1").strip().lower() not in {"0", "false", "no", "off"}
+    return os.getenv("FINSIGHT_DEMO_MODE", "0").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _login_response_for_user(user: User) -> LoginResponse:
@@ -37,8 +45,58 @@ def _login_response_for_user(user: User) -> LoginResponse:
             "email": user.email,
             "full_name": user.full_name,
             "role": user.role,
+            "approval_status": user.approval_status,
+            "is_active": user.is_active,
         }
     )
+
+
+def _role_value(role) -> str:
+    return role.value if hasattr(role, "value") else str(role)
+
+
+def _is_super_admin(user: User) -> bool:
+    return _role_value(user.role) == UserRole.SUPER_ADMIN.value
+
+
+def _validate_user_update(current_user: User, target_user: User, user_data: UserUpdate) -> None:
+    if not _is_super_admin(current_user):
+        if _is_super_admin(target_user) or user_data.role == UserRole.SUPER_ADMIN:
+            raise HTTPException(status_code=403, detail="只有超级管理员可以管理超级管理员账户")
+
+    if current_user.id == target_user.id:
+        if any([
+            user_data.role is not None,
+            user_data.approval_status is not None,
+            user_data.is_active is not None,
+        ]):
+            raise HTTPException(status_code=400, detail="不能修改当前登录账户的角色、审批状态或启用状态")
+
+
+def _apply_user_update_fields(target_user: User, user_data: UserUpdate, current_user: User) -> None:
+    if user_data.email is not None:
+        target_user.email = user_data.email
+    if user_data.full_name is not None:
+        target_user.full_name = user_data.full_name
+    if user_data.role is not None:
+        target_user.role = user_data.role
+    if user_data.approval_status is not None:
+        approval_status_value = user_data.approval_status.strip().lower()
+        if approval_status_value not in {"pending", "approved", "rejected"}:
+            raise HTTPException(status_code=400, detail="审批状态必须是 pending、approved 或 rejected")
+        target_user.approval_status = approval_status_value
+        if approval_status_value == "approved":
+            target_user.is_active = True
+            target_user.approved_by = current_user.id
+            target_user.approved_at = datetime.utcnow()
+        elif approval_status_value == "rejected":
+            target_user.is_active = False
+        elif approval_status_value == "pending":
+            target_user.is_active = False
+    if user_data.approval_note is not None:
+        target_user.approval_note = user_data.approval_note
+    if user_data.is_active is not None:
+        target_user.is_active = user_data.is_active
 
 # ============ 依赖注入 ============
 
@@ -65,10 +123,28 @@ async def get_current_user(
         )
 
     user = session.exec(select(User).where(User.username == username)).first()
-    if user is None or not user.is_active:
+    if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="用户不存在或已被禁用",
+            detail="用户不存在",
+        )
+
+    approval_status = getattr(user, "approval_status", "approved")
+    if approval_status == "pending":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="账户待管理员审核，通过后即可登录",
+        )
+    if approval_status == "rejected":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=user.approval_note or "账户申请未通过，请联系管理员",
+        )
+
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="用户已被禁用",
         )
 
     return user
@@ -104,6 +180,18 @@ def login(
             detail="用户名或密码错误",
         )
 
+    approval_status = getattr(user, "approval_status", "approved")
+    if approval_status == "pending":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="账户待管理员审核，通过后即可登录",
+        )
+    if approval_status == "rejected":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=user.approval_note or "账户申请未通过，请联系管理员",
+        )
+
     if not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -111,7 +199,6 @@ def login(
         )
 
     # 更新最后登录时间
-    from datetime import datetime
     user.last_login = datetime.utcnow()
     session.add(user)
     session.commit()
@@ -144,7 +231,6 @@ def demo_login(
     if user is None or not user.is_active:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="演示用户不可用")
 
-    from datetime import datetime
     user.last_login = datetime.utcnow()
     session.add(user)
     session.commit()
@@ -190,12 +276,86 @@ def get_current_user_info(current_user: User = Depends(get_current_user)):
         "email": current_user.email,
         "full_name": current_user.full_name,
         "role": current_user.role,
+        "approval_status": current_user.approval_status,
+        "approval_note": current_user.approval_note,
         "is_active": current_user.is_active,
         "created_at": current_user.created_at,
         "last_login": current_user.last_login,
     }
 
 
+
+
+@router.post("/register")
+def register(
+    user_data: UserCreate,
+    request: Request,
+    session: Session = Depends(get_session),
+):
+    """公开用户注册
+
+    新用户可以自助注册账户，默认角色为普通用户。
+    可通过环境变量 FINSIGHT_ALLOW_REGISTRATION=0 关闭公开注册。
+    """
+    # 检查是否允许公开注册
+    allow_registration = os.getenv("FINSIGHT_ALLOW_REGISTRATION", "1").strip().lower() not in {"0", "false", "no", "off"}
+    if not allow_registration:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="公开注册已关闭，请联系管理员创建账户"
+        )
+
+    # 检查用户名是否已存在
+    existing = session.exec(select(User).where(User.username == user_data.username)).first()
+    if existing:
+        raise HTTPException(status_code=400, detail="用户名已存在")
+
+    # 检查邮箱是否已存在
+    existing = session.exec(select(User).where(User.email == user_data.email)).first()
+    if existing:
+        raise HTTPException(status_code=400, detail="邮箱已存在")
+
+    # 创建新用户（强制为只读用户角色，防止权限提升），等待管理员审批。
+    new_user = User(
+        username=user_data.username,
+        email=user_data.email,
+        hashed_password=AuthService.hash_password(user_data.password),
+        full_name=user_data.full_name or user_data.username,
+        role=UserRole.VIEWER,
+        approval_status="pending",
+        is_active=False,
+    )
+    session.add(new_user)
+    session.commit()
+    session.refresh(new_user)
+
+    # 记录审计日志
+    AuditLogger.log_action(
+        session=session,
+        user_id=new_user.id,
+        action="REGISTER",
+        resource_type="user",
+        resource_id=str(new_user.id),
+        details={"username": new_user.username, "email": new_user.email},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+
+    return {
+        "message": "注册申请已提交，请等待管理员审核",
+        "status": "pending",
+        "user": {
+            "id": new_user.id,
+            "username": new_user.username,
+            "email": new_user.email,
+            "full_name": new_user.full_name,
+            "role": new_user.role,
+            "approval_status": new_user.approval_status,
+        },
+    }
+
+
+# ============ 用户管理接口（需要管理员权限） ============
 # ============ 用户管理接口（需要管理员权限） ============
 
 @router.post("/users", dependencies=[Depends(require_permission("user.manage"))])
@@ -223,6 +383,10 @@ def create_user(
         hashed_password=AuthService.hash_password(user_data.password),
         full_name=user_data.full_name,
         role=user_data.role,
+        approval_status="approved",
+        approved_by=current_user.id,
+        approved_at=datetime.utcnow(),
+        is_active=True,
     )
     session.add(new_user)
     session.commit()
@@ -257,12 +421,165 @@ def list_users(
             "email": user.email,
             "full_name": user.full_name,
             "role": user.role,
+            "approval_status": user.approval_status,
+            "approval_note": user.approval_note,
             "is_active": user.is_active,
             "created_at": user.created_at,
             "last_login": user.last_login,
         }
         for user in users
     ]
+
+
+@router.post("/users/batch", dependencies=[Depends(require_permission("user.manage"))])
+def batch_update_users(
+    user_data: UserBatchUpdate,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    """批量更新用户"""
+    if not user_data.user_ids:
+        raise HTTPException(status_code=400, detail="请先选择用户")
+    if user_data.approval_status is not None:
+        approval_status_value = user_data.approval_status.strip().lower()
+        if approval_status_value not in {"pending", "approved", "rejected"}:
+            raise HTTPException(status_code=400, detail="审批状态必须是 pending、approved 或 rejected")
+        user_data.approval_status = approval_status_value
+
+    updated = 0
+    skipped = 0
+    for user_id in user_data.user_ids:
+        user = session.get(User, user_id)
+        if not user:
+            skipped += 1
+            continue
+
+        update_payload = UserUpdate(
+            role=user_data.role,
+            approval_status=user_data.approval_status,
+            approval_note=user_data.approval_note,
+            is_active=user_data.is_active,
+        )
+
+        try:
+            _validate_user_update(current_user, user, update_payload)
+            _apply_user_update_fields(user, update_payload, current_user)
+            session.add(user)
+            updated += 1
+        except HTTPException:
+            skipped += 1
+
+    session.commit()
+
+    AuditLogger.log_action(
+        session=session,
+        user_id=current_user.id,
+        action="BATCH_UPDATE_USERS",
+        resource_type="user",
+        resource_id=",".join(str(user_id) for user_id in user_data.user_ids),
+        details=user_data.dict(exclude_unset=True),
+        ip_address=request.client.host if request.client else None,
+    )
+
+    return {"message": "批量更新完成", "updated": updated, "skipped": skipped}
+
+
+@router.get("/users/{user_id}/detail", dependencies=[Depends(require_permission("user.manage"))])
+def get_user_detail(
+    user_id: int,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    """获取用户详情汇总"""
+    user = session.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+
+    if _is_super_admin(user) and not _is_super_admin(current_user):
+        raise HTTPException(status_code=403, detail="只有超级管理员可以查看超级管理员账户详情")
+
+    projects = session.exec(
+        select(WorkspaceProject).where(WorkspaceProject.user_id == user_id).order_by(WorkspaceProject.updated_at.desc())
+    ).all()
+    artifacts = session.exec(
+        select(UserArtifact).where(UserArtifact.user_id == user_id).order_by(UserArtifact.created_at.desc())
+    ).all()
+    audit_logs = session.exec(
+        select(AuditLog)
+        .where(AuditLog.user_id == user_id)
+        .order_by(AuditLog.created_at.desc())
+        .limit(20)
+    ).all()
+    usage_rows = session.exec(
+        select(UsageEvent).where(UsageEvent.user_id == user_id).order_by(UsageEvent.created_at.desc())
+    ).all()
+
+    usage_by_type: dict[str, int] = {}
+    for row in usage_rows:
+        usage_by_type[row.event_type] = usage_by_type.get(row.event_type, 0) + int(row.count or 0)
+
+    return {
+        "user": {
+            "id": user.id,
+            "username": user.username,
+            "email": user.email,
+            "full_name": user.full_name,
+            "role": user.role,
+            "approval_status": user.approval_status,
+            "approval_note": user.approval_note,
+            "approved_by": user.approved_by,
+            "approved_at": user.approved_at,
+            "is_active": user.is_active,
+            "created_at": user.created_at,
+            "last_login": user.last_login,
+        },
+        "usage": {
+            "agentQuestion": usage_response_payload(session, user_id=user_id, user_role=_role_value(user.role), event_type=AGENT_QUESTION_EVENT),
+            "parseJob": usage_response_payload(session, user_id=user_id, user_role=_role_value(user.role), event_type=PARSE_EVENT),
+            "totals": usage_by_type,
+        },
+        "workspace": {
+            "projects": len(projects),
+            "artifacts": len(artifacts),
+            "recentProjects": [
+                {
+                    "id": item.id,
+                    "name": item.name,
+                    "company_code": item.company_code,
+                    "company_name": item.company_name,
+                    "status": item.status,
+                    "updated_at": item.updated_at,
+                }
+                for item in projects[:5]
+            ],
+            "recentArtifacts": [
+                {
+                    "id": item.id,
+                    "type": item.artifact_type,
+                    "title": item.title,
+                    "path": item.path,
+                    "source": item.source,
+                    "created_at": item.created_at,
+                }
+                for item in artifacts[:8]
+            ],
+        },
+        "audit": {
+            "recentLogs": [
+                {
+                    "id": item.id,
+                    "action": item.action,
+                    "resource_type": item.resource_type,
+                    "resource_id": item.resource_id,
+                    "details": item.details,
+                    "ip_address": item.ip_address,
+                    "created_at": item.created_at,
+                }
+                for item in audit_logs
+            ],
+        },
+    }
 
 
 @router.patch("/users/{user_id}", dependencies=[Depends(require_permission("user.manage"))])
@@ -278,15 +595,8 @@ def update_user(
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
 
-    # 更新字段
-    if user_data.email is not None:
-        user.email = user_data.email
-    if user_data.full_name is not None:
-        user.full_name = user_data.full_name
-    if user_data.role is not None:
-        user.role = user_data.role
-    if user_data.is_active is not None:
-        user.is_active = user_data.is_active
+    _validate_user_update(current_user, user, user_data)
+    _apply_user_update_fields(user, user_data, current_user)
 
     session.add(user)
     session.commit()
@@ -303,6 +613,8 @@ def update_user(
     )
 
     return {"message": "用户更新成功"}
+
+
 
 
 # ============ 报告审核接口 ============

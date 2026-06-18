@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiJson } from '../lib/apiClient';
+import { useAuth } from '../pages/Login';
 
 /**
  * 自动登录组件 - 用于展示/演示模式
@@ -9,6 +10,7 @@ import { apiJson } from '../lib/apiClient';
 export function AutoLogin() {
   const [status, setStatus] = useState<'logging' | 'success' | 'error'>('logging');
   const navigate = useNavigate();
+  const { setSession } = useAuth();
 
   useEffect(() => {
     const autoLogin = async () => {
@@ -17,7 +19,7 @@ export function AutoLogin() {
         const existingToken = localStorage.getItem('access_token');
         if (existingToken) {
           setStatus('success');
-          setTimeout(() => navigate('/'), 500);
+          navigate('/', { replace: true });
           return;
         }
 
@@ -26,16 +28,11 @@ export function AutoLogin() {
           method: 'POST',
         });
 
-        // 保存令牌和用户信息
-        localStorage.setItem('access_token', data.access_token);
-        localStorage.setItem('user', JSON.stringify(data.user));
+        setSession(data.access_token, data.user as Parameters<typeof setSession>[1]);
 
         setStatus('success');
 
-        // 延迟跳转，显示成功动画
-        setTimeout(() => {
-          navigate('/');
-        }, 800);
+        navigate('/', { replace: true });
 
       } catch (error) {
         console.error('自动登录失败:', error);

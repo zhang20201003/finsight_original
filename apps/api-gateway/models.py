@@ -20,6 +20,7 @@ class ChatMessage(SQLModel, table=True):
     session_id: str = Field(default="default", index=True)
     role: str  # "user" or "assistant"
     content: str
+    attachments_json: Optional[str] = Field(default=None)
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 

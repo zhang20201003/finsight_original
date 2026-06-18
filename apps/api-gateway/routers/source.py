@@ -5,8 +5,10 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
+
+from services.auth_dependencies import get_current_user
 
 
 PDF2MD_API_BASE = os.environ.get("PDF2MD_API_BASE", "http://127.0.0.1:5000").rstrip("/")
@@ -481,7 +483,7 @@ async def get_pdf_page(request: Request, task_id: str, page_number: int):
     return await _proxy_pdf2md(request, f"/api/pdf_page/{task_id}/{page_number}")
 
 
-@router.post("/source/{task_id}/table/{table_index}/correction")
+@router.post("/source/{task_id}/table/{table_index}/correction", dependencies=[Depends(get_current_user)])
 async def submit_source_table_correction(request: Request, task_id: str, table_index: int):
     body = await request.json()
     return await _proxy_pdf2md(

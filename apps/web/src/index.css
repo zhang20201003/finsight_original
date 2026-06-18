@@ -1,4 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Calistoga&family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
 @import "tailwindcss";
 
 @theme {
@@ -25,9 +24,9 @@
   --color-chat-user-text: #1e3a8a;
   --color-chat-assistant-bg: #f1f5f9;
   --color-chat-assistant-text: #1e293b;
-  --font-display: 'Calistoga', Georgia, serif;
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif;
-  --font-mono: 'JetBrains Mono', 'SF Mono', ui-monospace, Consolas, monospace;
+  --font-display: Georgia, 'Times New Roman', serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif;
+  --font-mono: 'SF Mono', ui-monospace, Consolas, monospace;
 }
 
 :root {
@@ -314,6 +313,12 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   font-weight: 750;
   line-height: 1.2;
   white-space: nowrap;
+}
+.secondary-step-chip.is-active {
+  border-color: rgba(0,113,227,.28);
+  background: var(--color-primary);
+  color: #fff;
+  box-shadow: 0 8px 18px rgba(0,113,227,.16);
 }
 .secondary-company-card {
   display: inline-flex;
@@ -679,6 +684,13 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   color: var(--color-text);
 }
 .icon-button:active { transform: scale(.97); }
+.sidebar-scrollbarless {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.sidebar-scrollbarless::-webkit-scrollbar {
+  display: none;
+}
 .section-label {
   display: inline-flex; align-items: center; gap: .6rem; border: 1px solid rgba(0,82,255,.18);
   background: rgba(0,82,255,.055); color: var(--color-primary); border-radius: 9999px; padding: .38rem .78rem;
@@ -759,6 +771,11 @@ html.dark .secondary-table-chip {
   border-color: rgba(39,50,68,.92);
   background: rgba(15,23,42,.76);
   color: #cbd5e1;
+}
+html.dark .secondary-step-chip.is-active {
+  border-color: rgba(96,165,250,.34);
+  background: #1d4ed8;
+  color: #fff;
 }
 html.dark .secondary-status-info,
 html.dark .secondary-table-chip-info {
@@ -1619,8 +1636,15 @@ html.dark .section-label { border-color: rgba(77,124,255,.26); background: rgba(
   max-width: 100%;
 }
 .chat-attachment-image-link {
+  align-items: center;
+  justify-content: center;
+  border: 0;
   border-radius: .65rem;
+  background: transparent;
+  cursor: zoom-in;
+  padding: 0;
   text-decoration: none;
+  touch-action: manipulation;
 }
 .chat-attachment-image-link:hover .chat-attachment-thumb,
 .chat-attachment-image-link:focus-visible .chat-attachment-thumb {
@@ -1639,6 +1663,27 @@ html.dark .section-label { border-color: rgba(77,124,255,.26); background: rgba(
   border-radius: .65rem;
   border: 1px solid rgba(148, 163, 184, .34);
   background: rgba(248, 250, 252, .9);
+}
+.chat-attachment-thumb-loading {
+  background:
+    linear-gradient(90deg, rgba(226, 232, 240, .9), rgba(248, 250, 252, .95), rgba(226, 232, 240, .9));
+  background-size: 180% 100%;
+  animation: chat-attachment-shimmer 1.15s ease-in-out infinite;
+}
+.chat-attachment-thumb-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: .35rem;
+  color: var(--color-text-muted);
+  font-size: .68rem;
+  font-weight: 700;
+  line-height: 1.25;
+  text-align: center;
+}
+@keyframes chat-attachment-shimmer {
+  0% { background-position: 120% 0; }
+  100% { background-position: -80% 0; }
 }
 .chat-attachment-file {
   display: inline-flex;
@@ -1686,6 +1731,67 @@ html.dark .section-label { border-color: rgba(77,124,255,.26); background: rgba(
 }
 .chat-attachment-remove:hover {
   background: var(--color-error);
+}
+.chat-attachment-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(15, 23, 42, .72);
+  padding: 1rem;
+}
+.chat-attachment-lightbox-panel {
+  display: flex;
+  max-height: min(82dvh, 820px);
+  width: min(92vw, 960px);
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: .85rem;
+  background: #0f172a;
+  box-shadow: 0 24px 80px rgba(15, 23, 42, .34);
+}
+.chat-attachment-lightbox-toolbar {
+  display: flex;
+  min-height: 3rem;
+  align-items: center;
+  gap: .5rem;
+  border-bottom: 1px solid rgba(255, 255, 255, .14);
+  padding: .55rem .7rem .55rem .9rem;
+  color: #fff;
+}
+.chat-attachment-lightbox-title {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  font-size: .88rem;
+  font-weight: 700;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-attachment-lightbox-action {
+  display: inline-flex;
+  width: 2.25rem;
+  height: 2.25rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: .55rem;
+  color: #fff;
+  text-decoration: none;
+}
+.chat-attachment-lightbox-action:hover,
+.chat-attachment-lightbox-action:focus-visible {
+  background: rgba(255, 255, 255, .14);
+  outline: none;
+}
+.chat-attachment-lightbox-image {
+  display: block;
+  width: 100%;
+  max-height: calc(min(82dvh, 820px) - 3rem);
+  object-fit: contain;
+  background: #020617;
 }
 .chat-composer-footer {
   display: flex;

@@ -36,7 +36,14 @@ export async function apiJson<T>(url: string, init: JsonInit = {}): Promise<T> {
     let message = `HTTP ${response.status}`
     try {
       const payload = await response.json()
-      message = payload.detail || payload.error || message
+      const detail = payload.detail
+      if (typeof detail === 'string') {
+        message = detail
+      } else if (detail && typeof detail === 'object') {
+        message = detail.message || detail.error || payload.error || message
+      } else {
+        message = payload.error || payload.message || message
+      }
     } catch {
       const text = await response.text().catch(() => '')
       if (text) message = text
